@@ -250,13 +250,19 @@ ensure_user_sed_default() {
 	# 引号界定符: 下面的 $1 / $CFG / ! / 中文全部原样落盘, 不被 shell 展开
 	cat > "$_tmp" <<'EOF'
 #!/bin/sh
-# $1 = 配置文件路径
 CFG="$1"
+# 1) 精简: 日志 + 删冗余规则 + 删空壳组
 sed -i 's/^log-level: warning$/log-level: error/' "$CFG"
 sed -i '/^ - .*选择节点/d; /^ - .*动画疯/d; /^ - .*Steam 商店/d; /^ - .*Cloudflare/d; /^ - .*OneDrive/d' "$CFG"
 for g in 动画疯 'Steam 商店' Cloudflare OneDrive; do
   sed -i "/^  - name: .*$g/,/^  - name:/{ /^  - name: .*$g/d; /^  - name:/!d; }" "$CFG"
 done
+# 2) 选择节点组: 删组内 DIRECT -> 改名"自动选择" -> select 改 url-test 并补测速参数
+sed -i '/^  - name: .*选择节点$/,/^  - name:/{/^      - DIRECT$/d}' "$CFG"
+sed -i '/^  - name: .*选择节点$/s/^  - name: .*$/  - name: 自动选择/' "$CFG"
+sed -i '/^  - name: 自动选择$/,/^    proxies:/s|^    type: select$|    type: url-test\n    url: http://www.gstatic.com/generate_204\n    interval: 300\n    tolerance: 100\n    lazy: true|' "$CFG"
+# 3) 在"自动选择"组前插入 fallback 兜底组(沿用原名 选择节点, 下面引用链不用动)
+sed -i '/^  - name: 自动选择$/s|^  - name: 自动选择$|  - name: 🔰 选择节点\n    type: fallback\n    url: http://connect.rom.miui.com/generate_204\n    interval: 300\n    lazy: true\n    proxies:\n      - 自动选择\n      - DIRECT\n&|' "$CFG"
 EOF
 	if [ ! -s "$_tmp" ]; then
 		log "警告: 默认订阅后处理脚本写入失败, 跳过"
