@@ -86,7 +86,7 @@ function goto_page(p){
                 <div class="row-fluid">
                     <div class="span12">
                         <div class="box well grad_colour_dark_blue">
-                            <h2 class="box_head round_top">Mihomo 分流规则（只读）</h2>
+                            <h2 class="box_head round_top">Mihomo 配置文件（只读）</h2>
                             <div class="round_bottom">
                                 <div class="row-fluid">
                                     <div id="tabMenu" class="submenuBlock"></div>
@@ -100,20 +100,19 @@ function goto_page(p){
                                         <button class="btn btn-mini" type="button" onclick="goto_page(CUR-1);">&laquo; 上一页</button>
                                         <span id="pginfo" style="margin: 0 8px; color: #555; font-weight: bold;"></span>
                                         <button class="btn btn-mini" type="button" onclick="goto_page(CUR+1);">下一页 &raquo;</button>
-                                        <span style="color: #999; margin-left: 8px;">分页只读, 每页 500 条, 大订阅不再截断</span>
+                                        <span style="color: #999; margin-left: 8px;">分页只读, 每页 500 行, 显示完整配置</span>
                                     </div>
 
                                     <table width="100%" cellpadding="4" cellspacing="0" class="table">
                                         <tr>
-                                            <th style="width: 120px;">rules 段</th>
+                                            <th style="width: 120px;">配置文件</th>
                                             <td>
                                                 <textarea rows="28" readonly="readonly" wrap="off" spellcheck="false"
                                                           style="width: 98%; font-family: 'Courier New', monospace; font-size: 12px;"><% mihomo_rules_get(); %></textarea>
                                                 <div style="color: #999; margin-top: 6px;">
-                                                    每行一条规则，从上到下匹配，命中即停止（最后的 MATCH/DIRECT 兜底）。
-                                                    规则内容来自订阅 + 你的精简 sed + 订阅后处理脚本，改内容请到
-                                                    “Mihomo”页的精简/后处理文本框，然后执行 <code>mihomo-start update</code>。
-                                                    兜底空配置模式下这里只有一条 MATCH,DIRECT，属正常现象（订阅未拉到）。
+                                                    上方为当前生效的 /tmp/mihomo/config.yaml 全文（含全局设置、节点、代理组、规则）。
+                                                    内容来自订阅 + 订阅后处理脚本 mihomo.sh，改内容请到"Mihomo"页的订阅后处理文本框，
+                                                    然后执行 mihomo-start update。
                                                 </div>
                                             </td>
                                         </tr>
