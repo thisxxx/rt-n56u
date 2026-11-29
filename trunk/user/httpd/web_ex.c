@@ -2865,9 +2865,7 @@ mihomo_log_hook(int eid, webs_t wp, int argc, char **argv)
 
 
 /* ------------------------------------------------------------------
- * 规则查看页 (Advanced_MihomoRules_Content.asp)
- * 只读: 从当前生效配置 /tmp/mihomo/config.yaml 里抽 rules: 段与统计,
- * 不碰任何配置。fallback 兜底模式下文件里只有 MATCH 一条, 如实显示。
+ * 规则查看页: 只读显示当前生效配置全文, 按行分页, 不碰任何配置。
  * ------------------------------------------------------------------ */
 #define MH_RULES_PAGE_SIZE	500
 
@@ -2917,27 +2915,19 @@ mihomo_rules_stat_hook(int eid, webs_t wp, int argc, char **argv)
 	return 0;
 }
 
-/* rules: 段条数统计 (分页两遍扫描共用) */
+/* 配置文件总行数统计 (分页两遍扫描共用) */
 static int
 mihomo_rules_count(void)
 {
 	FILE *fp;
 	char line[512];
-	int in_rules = 0, total = 0;
+	int total = 0;
 
 	fp = fopen(MH_CFG, "r");
 	if (!fp)
 		return 0;
-	while (fgets(line, sizeof(line), fp)) {
-		if (line[0] != ' ' && line[0] != '	' && line[0] != '-') {
-			if (!strncmp(line, "rules:", 6)) { in_rules = 1; continue; }
-			if (in_rules)
-				break;		/* 下一个顶层键, rules 段结束 */
-			continue;
-		}
-		if (in_rules)
-			total++;
-	}
+	while (fgets(line, sizeof(line), fp))
+		total++;
 	fclose(fp);
 	return total;
 }
@@ -2951,14 +2941,14 @@ mihomo_rules_pages_hook(int eid, webs_t wp, int argc, char **argv)
 	return 0;
 }
 
-/* <% mihomo_rules_get(); %>  rules: 段分页输出 (URL ?page=N, 每页 500 条) */
+/* <% mihomo_rules_get(); %>  全文分页输出 (URL ?page=N, 每页 500 行) */
 static int
 mihomo_rules_get_hook(int eid, webs_t wp, int argc, char **argv)
 {
 	FILE *fp;
 	char line[512];
 	char *p;
-	int in_rules = 0, total, pages, page, skip, shown = 0;
+	int total, pages, page, skip, shown = 0;
 
 	total = mihomo_rules_count();
 	pages = (total + MH_RULES_PAGE_SIZE - 1) / MH_RULES_PAGE_SIZE;
@@ -2978,22 +2968,9 @@ mihomo_rules_get_hook(int eid, webs_t wp, int argc, char **argv)
 		websWrite(wp, "# 未找到当前配置 %s\n# mihomo 未启动过, 或还在使用兜底空配置", MH_CFG);
 		return 0;
 	}
-	websWrite(wp, "# 共 %d 条规则, 第 %d / %d 页 (每页 %d 条)\n",
+	websWrite(wp, "# 共 %d 行, 第 %d / %d 页 (每页 %d 行)\n",
 		total, page, pages, MH_RULES_PAGE_SIZE);
 	while (fgets(line, sizeof(line), fp)) {
-		if (line[0] != ' ' && line[0] != '	' && line[0] != '-') {
-			if (!strncmp(line, "rules:", 6)) {
-				in_rules = 1;
-				if (page == 1)
-					easytier_html_escape(wp, line);
-				continue;
-			}
-			if (in_rules)
-				break;		/* 下一个顶层键, rules 段结束 */
-			continue;
-		}
-		if (!in_rules)
-			continue;
 		if (skip > 0) { skip--; continue; }
 		if (shown >= MH_RULES_PAGE_SIZE)
 			break;
