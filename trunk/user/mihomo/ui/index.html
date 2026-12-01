@@ -19,6 +19,36 @@
   <link rel="manifest" href="./manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="./registerSW.js"></script></head>
   <body>
     <div id="app" data-base-url="http://127.0.0.1:9090"></div>
-    
+    <script>
+      // 让 yacd 自动使用当前访问它的路由器地址作为 external-controller。
+      // 内联同步脚本先于 defer 的 module 脚本执行，确保 yacd 读到的是新值。
+      try {
+        // 写死 9090 端口，避免经由其它端口反代时取错端口
+        var api = location.protocol + '//' + location.hostname + ':9090';
+        var app = document.getElementById('app');
+        if (app) app.setAttribute('data-base-url', api);
+
+        // 同步修正浏览器缓存中残留的本地默认地址，用户手动填过的地址不动
+        var key = 'yacd.haishan.me';
+        var raw = localStorage.getItem(key);
+        if (raw) {
+          var state = JSON.parse(raw);
+          // 实际存储的是 state.app 对象：clashAPIConfigs 位于顶层；兼容旧的嵌套结构
+          var list = state.clashAPIConfigs || (state.app && state.app.clashAPIConfigs);
+          var changed = false;
+          if (Array.isArray(list)) {
+            for (var i = 0; i < list.length; i++) {
+              var item = list[i];
+              if (item && typeof item.baseURL === 'string' &&
+                  /127\.0\.0\.1|localhost/.test(item.baseURL)) {
+                item.baseURL = api;
+                changed = true;
+              }
+            }
+          }
+          if (changed) localStorage.setItem(key, JSON.stringify(state));
+        }
+      } catch (e) {}
+    </script>
   </body>
 </html>

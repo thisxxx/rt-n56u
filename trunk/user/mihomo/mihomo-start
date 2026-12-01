@@ -5,14 +5,15 @@
 #
 # 用法:
 #   mihomo-start            启动 (开机时由 started_script.sh 调用, 已在跑则跳过)
-#   mihomo-start update     重新拉取订阅 -> 应用 sed 补丁 -> 校验 -> 重启
+#   mihomo-start update     重新拉取订阅 -> 应用 sed 补丁 -> 校验 -> 热加载(失败则重启)
+#                           不运行时只更新配置、保持关闭 (不改变 mihomo 运行/关闭状态)
 #   mihomo-start restart    重启进程 (不重新下载)
 #   mihomo-start stop       停止进程并清理 iptables 规则
 #   mihomo-start splitdns   应用内网域名解析 (面板"内网域名解析"文本框 -> dnsmasq;
 #                           与 mihomo 启用开关无关, mihomo 没开也生效)
 #   mihomo-start fakeip     DNS 模式开关: on|off|status (存 nvram, 重启不丢)
 #                           on=客户端解析到 198.18.x.x 假 IP, 域名规则 100% 精准;
-#                           off=redir-host 真实 IP (默认); 切换会重建配置并重启
+#                           off=redir-host 真实 IP (默认); 基于本地配置重建并热加载 (失败才重启)
 #
 # ============ 关于内存 (重要) ============
 #
@@ -97,7 +98,8 @@ log() {
 }
 
 # DNS 模式: fake-ip 开关 (nvram mh_fakeip, 1=fake-ip / 缺省 redir-host)
-# 注意: 切模式必须重建配置 (restart 沿用旧 CFG), 所以 fakeip 子命令走 update 流程
+# 注意: 切模式必须重建配置 (restart 沿用旧 CFG)。本地有 CFG 时基于它原地重建,
+#       没 CFG 才走 update 拉订阅。
 dns_mode() {
 	[ "$(nvram get mh_fakeip 2>/dev/null)" = "1" ] && echo "fake-ip" || echo "redir-host"
 }
@@ -112,6 +114,86 @@ FAKEIP_FILTER="*.lan', '*.local', '+.local', 'time.windows.com', 'time.apple.com
 SPLIT_CONF=/etc/storage/dnsmasq/dnsmasq.conf
 SPLIT_B='# --- mihomo split-dns begin (auto) ---'
 SPLIT_E='# --- mihomo split-dns end (auto) ---'
+
+# ---------------------------------------------------------------------------
+# 把 split DNS 用户内网域名注入 fake-ip-filter (do_fetch / rebuild_dns_local 共用)
+# $1 = 配置文件路径。只注入配置里还没有的域名, 反复切 fakeip on 也不会重复膨胀。
+#
+# 订阅里 fake-ip-filter 有三种常见形态, 必须分别处理:
+#   a) flow 单行:  dns: { ..., fake-ip-filter: ['*.lan'], nameserver: ['223.5.5.5'] }
+#                  —— filter 和 nameserver 挤在同一行
+#   b) 块格式单行: fake-ip-filter: ['*.lan']   (独占一行)
+#   c) 块格式多行: fake-ip-filter:\n  - '*.lan'  (列表项, 缩进可能不是 2 空格)
+# 以及 d) 完全没有 fake-ip-filter: 行 -> 在 dns: 段里补。
+#
+# 去重: 每个域名生成 "'域'" 与 "'+.域'" 两条, 用 grep -F 在目标文件里查,
+#       只追加不存在的那条。带单引号匹配, 避免误命中 rules 里的裸域名。
+# ---------------------------------------------------------------------------
+inject_split_filter() {
+	_isf_cfg=$1
+	[ -f "$_isf_cfg" ] || return 0
+
+	# 先算出还没进配置的域名条目 (裸域 + '+.域'), 每行一条。
+	_isf_missing=$(split_entries | cut -d/ -f2 | awk '{q=sprintf("%c",39); print q $1 q; print q "+." $1 q}' |
+		sort -u |
+		while IFS= read -r _isf_d; do
+			grep -Fq -- "$_isf_d" "$_isf_cfg" || printf '%s\n' "$_isf_d"
+		done)
+	[ -n "$_isf_missing" ] || return 0
+
+	# 单行数组用的追加片段: , '域', '+.域'
+	_isf_arr=$(printf '%s\n' "$_isf_missing" | awk '{printf ", %s", $0}')
+
+	# 取第一行 fake-ip-filter 判断形态 (只看这一行是否带 '[')
+	_isf_line=$(sed -n '/fake-ip-filter:/{p;q;}' "$_isf_cfg")
+	case "$_isf_line" in
+	*\[*)
+		# a/b) 单行数组。必须锚定第一个 ']':
+		# 原来的 \(.*\) 是贪婪匹配, 吃到行内最后一个 ']' —— flow 格式下
+		# 会越过 fake-ip-filter 把域名塞进后面的 nameserver: [...], 造成 DNS 异常,
+		# 而 fake-ip-filter 本身却没加上。用 [^]]* 只吃到第一个 ']'。
+		sed -i "s/\(fake-ip-filter: \[[^]]*\)\]/\1$_isf_arr]/" "$_isf_cfg"
+		;;
+	*"fake-ip-filter:"*)
+		# c) 多行列表 / 'fake-ip-filter:' 独占一行: 在该行后插入列表项。
+		# 缩进优先沿用紧随其后的既有列表项, 没有列表项则取本行缩进 + 2 空格。
+		# 用临时文件传域名 (含单引号/换行), 避免 -v 传值在精简 awk 上出问题。
+		_isf_items="$RUNDIR/.isf.items.$$"
+		printf '%s\n' "$_isf_missing" > "$_isf_items"
+		awk -v f="$_isf_items" '
+			BEGIN { while ((getline x < f) > 0) a[++n] = x; close(f) }
+			{ b[NR] = $0 }
+			END {
+				for (i = 1; i <= NR; i++) {
+					print b[i]
+					if (!done && b[i] ~ /fake-ip-filter:/ && b[i] !~ /\[/) {
+						done = 1
+						if (i < NR && b[i+1] ~ /^[ \t]*-[ \t]/) {
+							ind = b[i+1]; sub(/-.*/, "", ind)
+						} else {
+							ind = b[i]; sub(/[^ \t].*$/, "", ind); ind = ind "  "
+						}
+						for (j = 1; j <= n; j++) print ind "- " a[j]
+					}
+				}
+			}
+		' "$_isf_cfg" > "$_isf_cfg.isf" && mv -f "$_isf_cfg.isf" "$_isf_cfg"
+		rm -f "$_isf_items"
+		;;
+	*)
+		# d) 没有 filter 行: 在 dns: 段里补。flow 格式要插进花括号内,
+		#    否则会变成游离的顶层/错缩进键让 mihomo -t 判失败。
+		if grep -q '^dns:.*{' "$_isf_cfg"; then
+			# FAKEIP_FILTER 末尾元素故意不带收尾引号, 这里补上 ('$FAKEIP_FILTER'),
+			# 否则它会和紧随其后的第一个用户域名粘成一个元素。
+			sed -i "s/^\(dns: {.*\)\(}\)/\1, fake-ip-filter: ['$FAKEIP_FILTER'$_isf_arr] \2/" "$_isf_cfg"
+		else
+			sed -i "/^dns:/a\\  fake-ip-filter: ['$FAKEIP_FILTER'$_isf_arr]" "$_isf_cfg"
+		fi
+		;;
+	esac
+	return 0
+}
 
 # ============ 内网域名解析 (split DNS, 独立于 mihomo) ============
 # 只收合法域名 + IPv4, 坏行静默跳过 (面板 JS 有前置校验, 这里是最后一道防线)
@@ -399,12 +481,15 @@ do_fetch() {
 	fi
 
 	# ---- 内置通用补丁 (只动顶层单行键, sed 安全) ----
+	# secret 必须清空: 热加载走 PUT /configs API 时不带 Authorization,
+	# 订阅自带的 secret 会让 API 返回 401, 每次都被误判成"API 不通"而降级重启。
 	sed -i \
 		-e "s/^allow-lan:.*/allow-lan: true/" \
 		-e "s/^log-level:.*/log-level: error/" \
 		-e "s/^geo-auto-update:.*/geo-auto-update: false/" \
 		-e "s/^external-controller:.*/external-controller: 0.0.0.0:9090/" \
 		-e "s/^external-ui:.*/external-ui: \/usr\/share\/mihomo\/ui/" \
+		-e "s/^secret:.*/secret: \"\"/" \
 		-e "s/^mixed-port:.*/mixed-port: $HTTP_PORT/" \
 		-e "s/^redir-port:.*/redir-port: $PROXY_PORT/" \
 		-e "s/^tproxy-port:.*/tproxy-port: $TPROXY_PORT/" \
@@ -412,6 +497,7 @@ do_fetch() {
 	# 键不存在则插入
 	grep -q "^external-controller:" "$CFG_NEW" || sed -i "1i external-controller: 0.0.0.0:9090" "$CFG_NEW"
 	grep -q "^external-ui:" "$CFG_NEW" || sed -i "1i external-ui: /usr/share/mihomo/ui" "$CFG_NEW"
+	grep -q "^secret:" "$CFG_NEW" || sed -i "1i secret: \"\"" "$CFG_NEW"
 	grep -q "^mixed-port:"  "$CFG_NEW" || sed -i "1i mixed-port: $HTTP_PORT"  "$CFG_NEW"
 	grep -q "^redir-port:"  "$CFG_NEW" || sed -i "1i redir-port: $PROXY_PORT"  "$CFG_NEW"
 	grep -q "^tproxy-port:" "$CFG_NEW" || sed -i "1i tproxy-port: $TPROXY_PORT" "$CFG_NEW"
@@ -425,18 +511,14 @@ do_fetch() {
 		# 订阅自带 dns 段 (块格式): 行内替换 enhanced-mode, fake-ip 时补 filter
 		sed -i "s/enhanced-mode:[ \t]*[a-zA-Z-]*/enhanced-mode: $DNS_MODE/" "$CFG_NEW"
 		if [ "$DNS_MODE" = "fake-ip" ]; then
-			if grep -q "fake-ip-filter:" "$CFG_NEW"; then
-				# 订阅自带 filter (单行数组式): 把用户域名追加进同一行
-				if [ -n "$SPLIT_FILTER" ]; then
-					sed -i "s/fake-ip-filter: \[\(.*\)\]/fake-ip-filter: [\1$SPLIT_FILTER]/" "$CFG_NEW"
-				fi
-			else
-				sed -i "/^dns:/a\\  fake-ip-filter: ['$FAKEIP_FILTER$SPLIT_FILTER']" "$CFG_NEW"
-			fi
+			# 用户域名进 filter: flow 单行 / 块单行 / 块多行列表都能命中, 且自动去重
+			inject_split_filter "$CFG_NEW"
 		fi
 	else
 		# 订阅没有 dns 段: 顶部插入单行 flow 配置 (fake-ip-filter 在 redir-host 下被忽略, 无害)
-		sed -i "1i dns: { enable: true, listen: 0.0.0.0:$DNS_PORT, enhanced-mode: $DNS_MODE, fake-ip-range: 198.18.0.1/16, fake-ip-filter: ['$FAKEIP_FILTER$SPLIT_FILTER'] }" "$CFG_NEW"
+		# 注意: FAKEIP_FILTER 末尾故意无收尾引号, 这里补一个; SPLIT_FILTER 自带收尾引号,
+		# 后面不能再加 ', 否则变成 ''. 空元素会让 mihomo -t 判"invalid domain: domain is empty"。
+		sed -i "1i dns: { enable: true, listen: 0.0.0.0:$DNS_PORT, enhanced-mode: $DNS_MODE, fake-ip-range: 198.18.0.1/16, fake-ip-filter: ['$FAKEIP_FILTER'$SPLIT_FILTER] }" "$CFG_NEW"
 	fi
 	# geo 自动更新会定期拉全量库(8+4 MiB), 128MB 机器扛不住, 统一关掉
 	grep -q "^geo-auto-update:" "$CFG_NEW" || sed -i "1i geo-auto-update: false" "$CFG_NEW"
@@ -523,14 +605,21 @@ do_start() {
 	[ -x "$MIHOMO_BIN" ] || { log "二进制不存在: $MIHOMO_BIN"; exit 1; }
 	RUNNING=$(pidof mihomo)
 	[ -n "$RUNNING" ] && { echo "mihomo 已在运行 (pid $RUNNING)"; exit 0; }
-	# /tmp 无可用配置则先拉取 (开机首次必走)
+	# 有订阅地址但 /tmp 还没下载过配置 -> 先调一次 update 拉取。
+	# 已下载过配置则直接用, 后续更新交给 cron 定时热加载 (不重复拉取, 不拖慢开机)。
+	# 无订阅地址 / 拉取失败 -> 用内置兜底配置启动: 面板可进, 用户能去填地址或等重试。
 	if [ ! -f "$CFG" ]; then
-		if do_fetch; then
+		SUB_URL=$(sub_url_get)
+		if [ -n "$SUB_URL" ] && do_fetch; then
 			printf 'normal' > "$MODE_STAT" 2>/dev/null
 		else
 			# 拉不到不能直接退出: 断了网/被墙/地址写错时, 进程起不来就等于面板也进不去,
 			# 用户没法改订阅地址。用内置兜底配置把服务托起来, 流量不接管。
-			log "订阅不可用, 改用内置兜底配置启动 (面板可进, 流量不接管)"
+			if [ -z "$SUB_URL" ]; then
+				log "未配置订阅地址, 改用内置兜底配置启动 (请到面板填写订阅地址)"
+			else
+				log "订阅拉取失败, 改用内置兜底配置启动 (面板可进, 流量不接管)"
+			fi
 			write_fallback_cfg || exit 1
 			printf 'fallback' > "$MODE_STAT" 2>/dev/null
 		fi
@@ -559,13 +648,23 @@ do_start() {
 		log "兜底模式: 不接管流量, 每 $((RETRY_WAIT/60)) 分钟自动重试拉取订阅 (也可手动 mihomo-start update)"
 		# 不能用 nohup retry_daemon: nohup 是外部程序, 无法执行 shell 函数,
 		# 实测报 "nohup: can't execute 'retry_daemon'", stderr 又被丢进 /dev/null,
-		# 表现为兜底重试完全没动静。改成子 shell 后台 + 屏蔽 HUP, 由父进程记 pid。
+		# 表现为兜底重试完全没动静。改成子 shell 后台 + 屏蔽 HUP, 由子 shell 自己记 pid。
 		if [ -f "$RETRY_PID" ] && kill -0 "$(cat "$RETRY_PID" 2>/dev/null)" 2>/dev/null; then
 			log "兜底重试守护已在运行 (pid $(cat "$RETRY_PID"))"
 		else
-			( trap '' HUP; retry_daemon ) >/dev/null 2>&1 </dev/null &
-			echo $! > "$RETRY_PID"
-			log "兜底重试守护已启动 (pid $(cat "$RETRY_PID")), 首轮 $((RETRY_WAIT/60)) 分钟后"
+			# PID 必须由子 shell 自己写: 旧写法父进程 echo $! 时, 子 shell 可能已退出
+			# 并在 retry_daemon 末尾 rm -f 掉 PID 文件, 父进程再覆盖就留下陈旧 PID。
+			# 子 shell 里 $$ 仍是父 shell 的 pid(见下方 retry_daemon 注释), 所以读
+			# /proc/self/stat 取真实 pid: read 是内建命令, 由子 shell 打开 /proc/self,
+			# 拿到的正是这个后台子 shell 的 pid。
+			( trap '' HUP; read _SELF_STAT < /proc/self/stat 2>/dev/null; \
+			  [ -n "$_SELF_STAT" ] && echo "${_SELF_STAT%% *}" > "$RETRY_PID"; \
+			  retry_daemon ) >/dev/null 2>&1 </dev/null &
+			_RETRY_BG=$!
+			# 日志优先读子 shell 写的文件; 它刚起步可能还没落盘, 回退到 $! 仅作展示
+			RETRY_SHOW=$(cat "$RETRY_PID" 2>/dev/null)
+			[ -n "$RETRY_SHOW" ] || RETRY_SHOW=$_RETRY_BG
+			log "兜底重试守护已启动 (pid $RETRY_SHOW), 首轮 $((RETRY_WAIT/60)) 分钟后"
 		fi
 	else
 		fw_start
@@ -582,19 +681,184 @@ do_stop() {
 	fw_stop
 }
 
-# 拉订阅 + 重建配置 + 重启 (供 update / fakeip 切换共用)
+# 拉订阅 + 重建配置 (供 update / fakeip 无本地配置时共用)
+# 正常模式优先用 External Controller API 热加载配置; 兜底模式 / 热加载失败才完整重启。
+# 并发保护: cron 定时 update / 面板按钮 update / retry_daemon 三路可能同时进来,
+# 共用 $CFG_NEW 会互相覆盖, 导致配置半写 / 抢端口 / 重复 fw_start。
+# 外层用 mkdir 原子抢锁, 原逻辑放进内部函数, 这样每条 return 路径都由外层统一释放锁。
+# 异常兜底: 拿到锁后注册 EXIT / INT / TERM / HUP trap, do_start 内部 exit 或脚本被 kill
+# 时也能释放; 释放函数幂等且撤销 trap, 重复调用不会叠加、也不会误删下一次的锁。
+_UPDATE_LOCK_HELD=0
+_UPDATE_LOCK_DIR=
+_update_lock_release() {
+	# 只在本次调用仍持锁时释放, 避免正常释放后脚本 exit 再触发 trap 时重复 rmdir
+	[ "$_UPDATE_LOCK_HELD" = "1" ] || return 0
+	_UPDATE_LOCK_HELD=0
+	# rmdir 不允许目录里还有文件, 先删 pid 再删目录
+	rm -f "$_UPDATE_LOCK_DIR/pid" 2>/dev/null
+	rmdir "$_UPDATE_LOCK_DIR" 2>/dev/null
+	# 撤销 trap: 既不重复触发, 也不干扰下一次 run_update 重新注册
+	trap - 0
+	trap - INT TERM HUP
+}
+
+# 抢 update 锁: 成功返回 0, 并发跳过返回 1。
+# run_update 与 fakeip 本地重建共用同一把锁, 两条路径不会同时写 $CFG_NEW。
+update_lock_acquire() {
+	mkdir -p "$RUNDIR"
+	UPDATE_LOCK=$RUNDIR/.update.lock
+	# 子 shell 里 $$ 仍是父 shell 的 pid (retry_daemon 就是子 shell 在跑),
+	# 读 /proc/self/stat 才拿得到当前进程真实 pid, 陈旧锁判定才不会误判。
+	read _SELF_STAT < /proc/self/stat 2>/dev/null
+	_UPDATE_PID=${_SELF_STAT%% *}
+	[ -n "$_UPDATE_PID" ] || _UPDATE_PID=$$
+	_LOCK_RETRIED=0
+	while :; do
+		if mkdir "$UPDATE_LOCK" 2>/dev/null; then
+			echo "$_UPDATE_PID" > "$UPDATE_LOCK/pid" 2>/dev/null
+			_UPDATE_LOCK_DIR=$UPDATE_LOCK
+			_UPDATE_LOCK_HELD=1
+			trap '_update_lock_release' 0
+			trap '_update_lock_release; exit 1' INT TERM HUP
+			return 0
+		fi
+		# 拿不到锁: 锁里的 pid 已不存在就是陈旧锁, 清掉后重试抢一次
+		if [ "$_LOCK_RETRIED" = "0" ] && [ -f "$UPDATE_LOCK/pid" ]; then
+			_LOCK_PID=$(cat "$UPDATE_LOCK/pid" 2>/dev/null)
+			if [ -z "$_LOCK_PID" ] || ! kill -0 "$_LOCK_PID" 2>/dev/null; then
+				log "检测到陈旧 update 锁 (pid ${_LOCK_PID:-未知}), 清理后重新抢锁"
+				rm -f "$UPDATE_LOCK/pid" 2>/dev/null
+				rmdir "$UPDATE_LOCK" 2>/dev/null
+				_LOCK_RETRIED=1
+				continue
+			fi
+		fi
+		# 确实有并发在跑: 立刻返回, 不让面板按钮白等 30 秒超时
+		log "并发跳过: 已有 update 正在进行 ($UPDATE_LOCK), 本次不重复执行"
+		printf 'fail' > "$FETCH_STAT" 2>/dev/null
+		return 1
+	done
+}
+
 run_update() {
+	if ! update_lock_acquire; then
+		return 1
+	fi
+	_run_update_locked
+	UPDATE_RC=$?
+	_update_lock_release
+	return $UPDATE_RC
+}
+
+_run_update_locked() {
 	mkdir -p "$RUNDIR"
 	printf 'running' > "$FETCH_STAT" 2>/dev/null
+	# 更新不能改变 mihomo 的运行/关闭状态: 先记下进程原始状态, 更新后据此决定
+	# 是热加载/重启, 还是只更新配置保持关闭。
+	WAS_RUNNING=$(pidof mihomo 2>/dev/null)
+	# do_fetch 成功时会把 MODE_STAT 改写成 normal, 兜底状态必须在其之前取,
+	# 否则判断不到"当前 iptables 尚未接管流量"。
+	OLD_MODE=$(cat "$MODE_STAT" 2>/dev/null)
 	if do_fetch; then
-		do_stop
-		sleep 1
-		do_start
-		printf 'ok' > "$FETCH_STAT" 2>/dev/null
+		apply_config_live "$OLD_MODE" "$WAS_RUNNING"
 	else
 		printf 'fail' > "$FETCH_STAT" 2>/dev/null
 		return 1
 	fi
+}
+
+# ---------------------------------------------------------------------------
+# 配置落位后决定怎么让运行中的 mihomo 生效 (update / fakeip 本地重建共用):
+#   参数 $1 = OLD_MODE  (配置更新前的 MODE_STAT, normal / fallback)
+#        $2 = WAS_RUNNING (配置更新前的 mihomo pid, 空 = 原本没跑)
+# 原本没跑 -> 只落配置、保持关闭, 不启动进程也不碰 iptables;
+# 兜底模式 -> 完整重启才会执行 fw_start 接管流量;
+# 正常模式 -> 优先 External Controller API 热加载, 进程不重启;
+# API 不通 / 非 204 -> 降级完整重启。
+# ---------------------------------------------------------------------------
+apply_config_live() {
+	_LIVE_OLD_MODE=$1
+	_LIVE_WAS_RUNNING=$2
+	# 配置更新前 mihomo 没在跑: 只更新配置, 保持关闭。
+	# 绝不调用 do_stop / do_start / 热加载 / fw_start, 也不碰 iptables ——
+	# 否则会把原本关着的服务启动起来。
+	if [ -z "$_LIVE_WAS_RUNNING" ]; then
+		log "配置已更新, mihomo 原本未运行, 保持关闭"
+		printf 'ok' > "$FETCH_STAT" 2>/dev/null
+		return 0
+	fi
+	# 兜底模式: 当前跑的是不接管流量的空配置, 必须完整重启才会执行 fw_start。
+	# 判断必须放在热加载之前 —— 热加载只换配置, 不会下发 iptables 规则。
+	if [ "$_LIVE_OLD_MODE" = "fallback" ]; then
+		log "兜底模式: 跳过热加载, 完整重启以接管流量"
+		do_stop
+		sleep 1
+		# 子 shell 调用: do_start 内部的 exit 只退出子 shell, 外层仍能正常释放锁
+		( do_start ) || { printf 'fail' > "$FETCH_STAT" 2>/dev/null; return 1; }
+		printf 'ok' > "$FETCH_STAT" 2>/dev/null
+		return 0
+	fi
+	# 正常模式: 优先热加载。本函数独立于 do_fetch, 这里重新探测 curl
+	# (脚本由服务环境拉起时 PATH 可能不含 /usr/bin, 与 do_fetch 内同理)。
+	export PATH="/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
+	CURLBIN=$(command -v curl 2>/dev/null)
+	if [ -z "$CURLBIN" ]; then
+		for _p in /usr/bin/curl /bin/curl /usr/sbin/curl /sbin/curl; do
+			[ -x "$_p" ] && CURLBIN="$_p" && break
+		done
+	fi
+	# mihomo 官方要求 PUT /configs 必须带 ?force=true, 否则同一路径的配置
+	# 可能不重载(或返回 400); 只有 HTTP 204 才算真正热加载成功。
+	# 这里不能用 -f: 非 2xx 时 curl 直接报错返回, 就拿不到状态码区分了。
+	API_CODE=""
+	if [ -n "$CURLBIN" ]; then
+		API_CODE=$("$CURLBIN" -sS --max-time 10 -X PUT \
+			-H 'Content-Type: application/json' -d "{\"path\":\"$CFG\"}" \
+			-o /dev/null -w '%{http_code}' \
+			"http://127.0.0.1:9090/configs?force=true" 2>/dev/null)
+	fi
+	if [ "$API_CODE" = "204" ]; then
+		log "配置已热加载成功 (HTTP 204, External Controller API), 进程未重启"
+		printf 'ok' > "$FETCH_STAT" 2>/dev/null
+	else
+		# curl 不可用 / API 不通 / 返回非 204 -> 降级为原来的完整重启路径
+		# (进程未运行的情况已在上面 WAS_RUNNING 分支提前返回, 不会走到这里)
+		log "热加载失败 (API 返回非 204 或 API 不通: ${API_CODE:-无响应}), 降级为完整重启"
+		do_stop
+		sleep 1
+		( do_start ) || { printf 'fail' > "$FETCH_STAT" 2>/dev/null; return 1; }
+		printf 'ok' > "$FETCH_STAT" 2>/dev/null
+	fi
+}
+
+# ---------------------------------------------------------------------------
+# fakeip 开关专用: 基于本地已有 CFG 重建 DNS 模式, 全程不联网。
+# 只改 enhanced-mode (块格式 / 顶部单行 flow 格式都能命中), fake-ip 时确保
+# fake-ip-filter 存在并把 split DNS 用户域名追加进去 (逻辑与 do_fetch 一致)。
+# 校验通过才 mv 覆盖 CFG; 校验失败原配置与进程都不动。
+# 注意: 不写 MODE_STAT —— 兜底配置重建后仍是兜底, 交给 apply_config_live 按
+#       原 OLD_MODE 决定热加载还是完整重启。
+# ---------------------------------------------------------------------------
+rebuild_dns_local() {
+	[ -f "$CFG" ] || { log "本地配置不存在, 无法重建: $CFG"; return 1; }
+	DNS_MODE=$(dns_mode)
+	# mihomo -t 解析到 GEOIP/GEOSITE 规则时也会找 geo 数据; 补种只从固件本地拷, 不联网
+	geo_seed
+	cp -f "$CFG" "$CFG_NEW" || { log "复制本地配置失败: $CFG_NEW"; return 1; }
+	sed -i "s/enhanced-mode:[ \t]*[a-zA-Z-]*/enhanced-mode: $DNS_MODE/" "$CFG_NEW"
+	if [ "$DNS_MODE" = "fake-ip" ]; then
+		# 与 do_fetch 共用注入逻辑: 三种 filter 形态都支持, 且只追加缺失域名
+		inject_split_filter "$CFG_NEW"
+	fi
+	# 校验 (失败则保留旧配置, 不影响当前运行)
+	if ! "$MIHOMO_BIN" -t -d "$RUNDIR" -f "$CFG_NEW" >"$RUNDIR/test.log" 2>&1; then
+		log "本地重建校验失败, 保留原配置. 详情: $RUNDIR/test.log"
+		head -5 "$RUNDIR/test.log" >> "$LOG" 2>/dev/null
+		return 1
+	fi
+	mv -f "$CFG_NEW" "$CFG"
+	log "本地配置已重建 (DNS 模式: $DNS_MODE, $(wc -c < "$CFG") 字节, 未联网)"
+	return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -608,7 +872,8 @@ run_update() {
 #   把自己杀掉, mihomo 就没人拉了。所以循环只靠自检退出, do_stop 不碰它。
 # ---------------------------------------------------------------------------
 retry_daemon() {
-	# pid 文件由调用方用 $! 写入: 子 shell 里 $$ 仍是父 shell 的 pid, 写进来会指错进程
+	# pid 文件由调用它的子 shell 自己写入: 子 shell 里 $$ 仍是父 shell 的 pid,
+	# 直接 echo $$ 会指错进程, 所以调用处读 /proc/self/stat 取真实 pid。
 	n=0
 	while :; do
 		sleep "$RETRY_WAIT"
@@ -672,20 +937,44 @@ case "$1" in
 	fakeip)
 		# fake-ip 开关: on/off 写 nvram mh_fakeip 并立刻重建配置生效。
 		# 不能只 restart: do_start 看到 /tmp 有旧 CFG 会直接沿用, 模式不会变。
-		# 走 update 失败时 (网络断) 配置和进程原样保留, 开关下次再切。
+		# 本地有 CFG -> 基于它原地重建 (不联网); 没 CFG -> 才走 run_update 拉订阅。
+		# 任一路径失败时配置和进程都原样保留, 开关下次再切。
 		case "$2" in
 			on|off)
+				# 先记下原始状态: 重建后热加载/重启, 还是保持关闭都据此决定
+				WAS_RUNNING=$(pidof mihomo 2>/dev/null)
+				OLD_MODE=$(cat "$MODE_STAT" 2>/dev/null)
 				nvram set mh_fakeip=$([ "$2" = on ] && echo 1 || echo 0)
 				nvram commit >/dev/null 2>&1
 				log "fake-ip 已$([ "$2" = on ] && echo 开启 || echo 关闭), 重建配置中..."
-				if run_update; then
+				if [ -f "$CFG" ]; then
+					# 与 update 共用同一把锁, 避免和定时 update / 面板 update 并发写 CFG_NEW
+					if ! update_lock_acquire; then
+						log "重建配置失败: 已有 update 正在进行, 本次跳过"
+						exit 1
+					fi
+					if rebuild_dns_local && apply_config_live "$OLD_MODE" "$WAS_RUNNING"; then
+						_update_lock_release
+					else
+						_update_lock_release
+						log "重建配置失败, 未生效, 进程保持原样"
+						exit 1
+					fi
+				else
+					if ! run_update; then
+						log "重建配置失败 (拉取订阅失败?), 未生效, 进程保持原样"
+						exit 1
+					fi
+				fi
+				if pidof mihomo >/dev/null 2>&1; then
 					# 切模式后客户端可能缓存另一模式的解析结果 (假 IP/真 IP),
 					# 清掉路由器侧缓存; 手机电脑建议重连一次 WiFi 或清 DNS 缓存
 					killall -HUP dnsmasq 2>/dev/null
 					log "已生效, 当前 DNS 模式: $(dns_mode)"
 				else
-					log "重建配置失败 (网络?), 未生效, 进程保持原样"
-					exit 1
+					# mihomo 原本没跑时只落配置、保持关闭, 模式切换要下次启动才生效,
+					# 别 HUP dnsmasq 也别报"已生效"误导
+					log "配置已写入, 下次启动 mihomo 后生效 (目标 DNS 模式: $(dns_mode))"
 				fi
 				;;
 			status)

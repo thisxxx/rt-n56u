@@ -31,8 +31,8 @@ function initial(){
 	show_menu(5, 8, 5);
 	show_footer();
 
-	init_itoggle('mh_enable');
-	init_itoggle('mh_autostart');
+	init_itoggle('mh_enable', on_mh_enable_toggle);
+	init_itoggle('mh_autostart', on_mh_autostart_toggle);
 	init_itoggle('mh_fakeip');
 
 	if (!login_safe())
@@ -99,6 +99,56 @@ function submit_form(mode){
 
 function applyRule(){
 	submit_form('apply');
+}
+
+/* ===== 开关切换即生效 =====
+ * 沿用仓库惯例: init_itoggle(id, callback) 在点击开关时回调。
+ * 两个开关都立刻提交, 用 mh_toggle_target 告诉后端本次切的是哪一个,
+ * 后端据此只做最小动作 (不弹 confirm, 开关切换是轻量操作)。 */
+function on_mh_enable_toggle(){
+	toggle_submit('enable');
+}
+
+function on_mh_autostart_toggle(){
+	toggle_submit('autostart');
+}
+
+/* 与 itoggle.js 保持一致地把 radio / fake checkbox / 滑块视觉还原到 v ('1'/'0') */
+function set_itoggle_value(id, v){
+	if (v === '1'){
+		$j('#'+id+'_1').attr('checked','checked');
+		$j('#'+id+'_0').removeAttr('checked');
+		$j('#'+id+'_fake').attr('checked','checked').attr('value',1);
+	}
+	else{
+		$j('#'+id+'_0').attr('checked','checked');
+		$j('#'+id+'_1').removeAttr('checked');
+		$j('#'+id+'_fake').removeAttr('checked').attr('value',0);
+	}
+	$j('#'+id+'_on_of label.itoggle').css('background-position', v === '1' ? '0% -27px' : '100% -27px');
+}
+
+function toggle_submit(target){
+	if (!validForm()){
+		/* 校验失败(如启用时订阅地址为空): 还原开关, 避免界面显示与实际 nvram 不一致。
+		 * 回调是在 iToggle 改完值之后才触发的, 所以此处 radio 已是新值,
+		 * 取反即为切换前的旧值 —— 不能用页面加载时的 *_prev, 连续切换后会还原错。 */
+		if (target === 'enable')
+			set_itoggle_value('mh_enable', radio_value('mh_enable') === '1' ? '0' : '1');
+		else
+			set_itoggle_value('mh_autostart', radio_value('mh_autostart') === '1' ? '0' : '1');
+		return;
+	}
+	showLoading();
+	document.form.mh_toggle_target.value = target;
+	document.form.mh_action.value = 'toggle';
+	/* 确保上一次“保存脚本/域名解析”失败留下的标记不会随开关切换再次触发写文件 */
+	document.form.mh_sed_save.value = '0';
+	document.form.mh_split_save.value = '0';
+	document.form.action_mode.value = " Apply ";
+	document.form.current_page.value = "Advanced_Mihomo_Content.asp";
+	document.form.next_page.value = "";
+	document.form.submit();
 }
 
 /* 保存后处理脚本: 先落盘, 有变动时后台会顺带重拉一次订阅 */
@@ -204,6 +254,7 @@ function open_panel(){
     <input type="hidden" name="action_mode" value="">
     <input type="hidden" name="action_script" value="">
     <input type="hidden" name="mh_action" value="apply">
+    <input type="hidden" name="mh_toggle_target" value="">
     <input type="hidden" name="mh_sed_save" value="0">
     <input type="hidden" name="mh_split_save" value="0">
 
@@ -299,8 +350,9 @@ function open_panel(){
                                             <th>订阅地址<br><span style="font-weight: normal; color: #999;">clash / mihomo 格式</span></th>
                                             <td>
                                                 <input type="text" class="input" size="60" style="width: 92%;" maxlength="480" name="mh_sub_url" value="<% nvram_get_x("","mh_sub_url"); %>" placeholder="https://example.com/link/xxxxxxx?clash=3">
-                                                <div style="color: #999; margin-top: 4px;">
-                                                    机场给的 Clash 订阅链接。改完点“应用”只保存不联网；想立刻拉新配置点“更新订阅”。
+                                                <div style="margin-top: 6px;">
+                                                    <input type="button" id="btn_update" class="btn" style="width: 150px; margin-right: 10px;" onclick="updateSub();" value="更新订阅"/>
+                                                    <span style="color: #999;">改完地址点这里立即拉新配置；“应用”只保存不联网。</span>
                                                 </div>
                                             </td>
                                         </tr>
@@ -327,8 +379,7 @@ function open_panel(){
                                             <th>订阅后处理<br><span style="font-weight: normal; color: #999;">my_sed.sh</span></th>
                                             <td>
                                                 <div style="color: #999; margin-bottom: 6px;">
-                                                    每次拉完订阅、在内置补丁之后自动跑一次，用 <code>$1</code> 拿配置文件路径
-                                                    脚本里用 <code>$1</code> 拿配置文件路径（<code>/tmp/mihomo/config.yaml</code>）。
+                                                    每次拉完订阅、在内置补丁之后自动跑一次；脚本里用 <code>$1</code> 拿配置文件路径（<code>/tmp/mihomo/config.yaml</code>）。
                                                 </div>
                                                 <textarea name="mh_sed_text" id="mh_sed_text" rows="10" wrap="off" spellcheck="false"
                                                           maxlength="8192" placeholder="# 例: 追加一条自定义分流规则&#10;#  sed -i '/^rules:/a\\  - DOMAIN-SUFFIX,example.com,PROXY' &quot;$1&quot;"
@@ -391,7 +442,6 @@ function open_panel(){
                                         <tr>
                                             <td style="border: 0 none;">
                                                 <center>
-                                                    <input type="button" id="btn_update" class="btn" style="width: 150px; margin-right: 10px;" onclick="updateSub();" value="更新订阅"/>
                                                     <input type="button" id="btn_apply" class="btn btn-primary" style="width: 219px" onclick="applyRule();" value="<#CTL_apply#>"/>
                                                 </center>
                                             </td>
@@ -400,11 +450,12 @@ function open_panel(){
 
                                     <div class="alert" style="margin: 10px; background-color: #F7F7F9; border: 1px solid #E1E1E8;">
                                         <b>命令行速查（SSH 里直接用）</b>
-<pre style="margin: 8px 0 0 0; font-size: 12px; line-height: 1.5;">mihomo-start update        拉订阅 + 重建配置 + 重启 (改完订阅地址后必做一次)
+<pre style="margin: 8px 0 0 0; font-size: 12px; line-height: 1.5;">mihomo-start update        拉订阅 + 重建配置 (运行中优先热加载不重启; 未运行只更新配置、保持关闭)
 mihomo-start start         用现有配置启动
 mihomo-start restart       重启 (不重新拉订阅)
 mihomo-start stop          停止
 mihomo-start status        看进程状态
+mihomo-start splitdns      应用内网域名解析
 mihomo-start fakeip on|off|status DNS fake-ip 模式开关 (on=假 IP, off=真实 IP)
 mihomo-start autostart     仅在 mh_autostart=1 时启动 (开机钩子调用)</pre>
                                         <div style="margin-top: 6px; color: #777;">

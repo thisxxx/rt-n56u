@@ -2994,7 +2994,7 @@ mihomo_rules_get_hook(int eid, webs_t wp, int argc, char **argv)
 static int
 mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 {
-	int i, enabled, ok, do_update, sed_rc;
+	int i, enabled, ok, do_update, sed_rc, is_toggle;
 	const char *sed_flag;
 	const char *split_flag;
 	const char *err = NULL;
@@ -3010,13 +3010,16 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 
 	act = nvram_safe_get("mh_action");
 	do_update = (act && !strcmp(act, "update")) ? 1 : 0;
+	/* 新增: 页面顶部的启用/开机自启开关切换走轻量分支, 不联网、不重建配置 */
+	is_toggle = (act && !strcmp(act, "toggle")) ? 1 : 0;
 
 	/* textarea 里的后处理脚本: 只有点了“保存脚本”才会带上这个标记 */
 	sed_flag = websGetVar(wp, "mh_sed_save", NULL);
 	split_flag = websGetVar(wp, "mh_split_save", NULL);
 
-	/* fake-ip 开关和现行配置不一致 => restart 不够, 升级成一次重建 */
-	if (!do_update && mihomo_dns_mode_changed())
+	/* fake-ip 开关和现行配置不一致 => restart 不够, 升级成一次重建。
+	 * 开关切换不参与此判断, 避免因为切一下启用/自启就重建配置 */
+	if (!do_update && !is_toggle && mihomo_dns_mode_changed())
 		do_update = 1;
 
 	/* 面板上点了“保存脚本”: 只有显式提交这个标记才写文件,
@@ -3055,6 +3058,23 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 	/* mh_action 是个一次性开关, 用完复位, 免得下次"应用"又误触发拉订阅 */
 	nvram_set("mh_action", "apply");
 
+	/* 新增: 页面顶部的开关切换, 只做最小动作。
+	 * mh_enable / mh_autostart 的新值已由 update_variables() 写进 nvram;
+	 * 这里用 mh_toggle_target 区分本次切的是哪一个 (未注册进 variables.c,
+	 * 只通过 websGetVar 读取, 不会被误写进 nvram):
+	 *   autostart -> 只影响下次开机, 当前运行的服务不重启/不停, 直接回报成功
+	 *   enable    -> enabled=0 落到下面的 stop, enabled=1 落到下面的 restart;
+	 *                两条都复用现有逻辑, 且 do_update 为 0, 不会重新拉订阅,
+	 *                也不会因为 sed/split 标记去覆盖用户的脚本或域名解析配置 */
+	if (is_toggle) {
+		const char *toggle_target = websGetVar(wp, "mh_toggle_target", "");
+
+		if (toggle_target && !strcmp(toggle_target, "autostart")) {
+			websWrite(wp, "<script>parent.mihomo_apply_done(1, '');</script>\n");
+			return 0;
+		}
+	}
+
 	if (!enabled) {
 		doSystem("%s stop", MH_CTL);
 		ok = (mihomo_pid() <= 0);
@@ -3077,12 +3097,10 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 		}
 
 		if (mihomo_read_line(MH_FETCH_STAT, st, sizeof(st)) == 0 && !strcmp(st, "ok")) {
-			/* 配置重建完了, 再等进程真正起来 */
-			for (i = 0; i < 25 && mihomo_pid() <= 0; i++)
-				usleep(200000);
+			/* 配置更新成功即视为成功; update 不会启动原本关闭的进程 */
 			ok = (mihomo_pid() > 0);
-			websWrite(wp, "<script>parent.mihomo_apply_done(%d, '%s');</script>\n",
-				ok ? 1 : 0, ok ? "" : "配置已更新, 但进程没起来, 看下面的日志");
+			websWrite(wp, "<script>parent.mihomo_apply_done(1, '%s');</script>\n",
+				ok ? "" : "配置已更新, 服务当前为关闭状态");
 			return 0;
 		}
 
@@ -3094,7 +3112,7 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 		return 0;
 	}
 
-	/* 普通"应用": 只保存参数并重启, 不联网、不重建配置 */
+	/* 普通"应用" / 切换启用为开: 只保存参数并重启, 不联网、不重建配置 */
 	doSystem("%s restart", MH_CTL);
 
 	for (i = 0; i < 15 && mihomo_pid() <= 0; i++)
