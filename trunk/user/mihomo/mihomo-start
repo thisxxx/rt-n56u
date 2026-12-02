@@ -605,23 +605,45 @@ do_start() {
 	[ -x "$MIHOMO_BIN" ] || { log "二进制不存在: $MIHOMO_BIN"; exit 1; }
 	RUNNING=$(pidof mihomo)
 	[ -n "$RUNNING" ] && { echo "mihomo 已在运行 (pid $RUNNING)"; exit 0; }
-	# 有订阅地址但 /tmp 还没下载过配置 -> 先调一次 update 拉取。
-	# 已下载过配置则直接用, 后续更新交给 cron 定时热加载 (不重复拉取, 不拖慢开机)。
-	# 无订阅地址 / 拉取失败 -> 用内置兜底配置启动: 面板可进, 用户能去填地址或等重试。
-	if [ ! -f "$CFG" ]; then
-		SUB_URL=$(sub_url_get)
-		if [ -n "$SUB_URL" ] && do_fetch; then
-			printf 'normal' > "$MODE_STAT" 2>/dev/null
-		else
-			# 拉不到不能直接退出: 断了网/被墙/地址写错时, 进程起不来就等于面板也进不去,
-			# 用户没法改订阅地址。用内置兜底配置把服务托起来, 流量不接管。
-			if [ -z "$SUB_URL" ]; then
-				log "未配置订阅地址, 改用内置兜底配置启动 (请到面板填写订阅地址)"
-			else
-				log "订阅拉取失败, 改用内置兜底配置启动 (面板可进, 流量不接管)"
-			fi
+	# 判据不是"配置文件是否存在": write_fallback_cfg 把兜底写进同一个 $CFG,
+	# 且 do_stop / restart 不清它, 只判 -f 会让兜底残留后的启动沿用兜底、跳过拉取。
+	# 改为"配置为空/0 字节, 或配置来源不是 normal"才联网首拉:
+	#   冷启动 / fallback 残留 -> 拉; 失败或无地址 -> 写兜底, 服务照常起(面板可进)。
+	#   MODE=normal 且配置非空 -> 直接沿用, restart / 应用都不联网; run_update 在
+	#   fallback 下成功后回调 do_start 时 CFG 已换新、MODE 已 normal, 判据为假, 不二次下载。
+	# 首拉与 cron / 面板 update 共用一把锁避免并发写 $CFG_NEW; 进度写 FETCH_STAT 供面板轮询。
+	SUB_URL=$(sub_url_get)
+	OLD_MODE=$(cat "$MODE_STAT" 2>/dev/null)
+	if [ ! -s "$CFG" ] || [ "$OLD_MODE" != "normal" ]; then
+		mkdir -p "$RUNDIR"
+		if [ -z "$SUB_URL" ]; then
+			printf 'fail' > "$FETCH_STAT" 2>/dev/null
+			log "未配置订阅地址, 改用内置兜底配置启动 (请到面板填写订阅地址)"
 			write_fallback_cfg || exit 1
 			printf 'fallback' > "$MODE_STAT" 2>/dev/null
+		elif update_lock_acquire; then
+			# 拿到锁才写 running: 并发分支绝不能覆盖正在进行的 update 状态位。
+			printf 'running' > "$FETCH_STAT" 2>/dev/null
+			# 与 cron / 面板 update 共用同一把锁: do_fetch 成功/失败两条路径都要释放
+			if do_fetch; then
+				printf 'normal' > "$MODE_STAT" 2>/dev/null
+				printf 'ok' > "$FETCH_STAT" 2>/dev/null
+			else
+				printf 'fail' > "$FETCH_STAT" 2>/dev/null
+				log "订阅拉取失败, 改用内置兜底配置启动 (面板可进, 流量不接管)"
+				write_fallback_cfg || exit 1
+				printf 'fallback' > "$MODE_STAT" 2>/dev/null
+			fi
+			_update_lock_release
+		else
+			# 拿不到锁(已有 update 在跑): 不拉、不写坏配置, 沿用现有 $CFG 启动;
+			# 连可用的 $CFG 都没有才写兜底。FETCH_STAT 由正在跑的 update 负责收尾,
+			# 这里绝不写 fail, 否则会覆盖它的 running/ok。
+			log "并发跳过首拉: 沿用现有配置启动"
+			if [ ! -s "$CFG" ]; then
+				write_fallback_cfg || exit 1
+				printf 'fallback' > "$MODE_STAT" 2>/dev/null
+			fi
 		fi
 	fi
 	mkdir -p "$RUNDIR"

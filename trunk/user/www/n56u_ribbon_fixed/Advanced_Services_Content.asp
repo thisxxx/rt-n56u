@@ -74,6 +74,11 @@ function initial(){
 		http_proto_change();
 	}
 	change_crond_enabled();
+	// crontab.login 是 File 型变量, nvram_dump 第二参数是脚本名不是默认值;
+	// 只在输入框为空时显示注释默认行, 用户填过的内容绝不覆盖。
+	var ct = document.form['crontab.login'];
+	if (ct && ct.value.replace(/^\s+|\s+$/g, '') === '')
+		ct.value = '#0 5 1 * * /usr/bin/mihomo-start update >/dev/null 2>&1';
 	
 	if(found_app_ttyd()){	
 		$("tbl_ttyd").style.display = "";
@@ -238,7 +243,8 @@ function change_wins_enabled(){
 
 function change_crond_enabled(){
 	var v = document.form.crond_enable[0].checked;
-	showhide_div('row_crontabs', v);
+	// 计划任务行常显: 关着时只由 inputCtrl 置灰, 让用户能看到注释掉的默认行。
+	// 不能用 showhide_div 整行隐藏, 否则默认行永远不可见。
 	if (!login_safe())
 		v = 0;
 	textarea_crond_enabled(v);
@@ -604,11 +610,11 @@ function on_ttyd_link(){
                                                 </div>
                                             </td>
                                         </tr>
-                                        <tr id="row_crontabs" style="display:none">
+                                        <tr id="row_crontabs">
                                             <td colspan="2">
                                                 <a href="javascript:spoiler_toggle('crond_crontabs')"><span><#Adm_Svc_crontabs#></span></a>
-                                                <div id="crond_crontabs" style="display:none;">
-                                                    <textarea rows="8" wrap="off" spellcheck="false" maxlength="8192" class="span12" name="crontab.login" style="font-family:'Courier New'; font-size:12px;"><% nvram_dump("crontab.login","0 5 1 * * /usr/bin/mihomo-start update >/dev/null 2>&amp;1"); %></textarea>
+                                                <div id="crond_crontabs">
+                                                    <textarea rows="8" wrap="off" spellcheck="false" maxlength="8192" class="span12" name="crontab.login" style="font-family:'Courier New'; font-size:12px;"><% nvram_dump("crontab.login",""); %></textarea>
                                                 </div>
                                             </td>
                                         </tr>
