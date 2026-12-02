@@ -978,9 +978,6 @@
 			{"mh_sub_url", "", NULL, EVM_BLOCK_UNSAFE},
 			{"mh_fakeip", "", NULL, EVM_BLOCK_UNSAFE},
 			{"mh_action", "", NULL, EVM_BLOCK_UNSAFE},
-			/* 内网域名解析 (split DNS): 每行 "域名 内网IP"; 由 mihomo-start splitdns
-			 * 写进 dnsmasq 官方 include (/etc/storage/dnsmasq/dnsmasq.conf) */
-			{"mh_split_text", "", NULL, EVM_BLOCK_UNSAFE},
 			{0,0,0,0}
 		};
 
