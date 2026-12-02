@@ -38,7 +38,6 @@
 #include <sys/ioctl.h>
 #include <arpa/inet.h>
 #include <net/if.h>
-#include <ifaddrs.h>
 
 #include <bsd_queue.h>
 
@@ -330,70 +329,32 @@ is_http_client_allowed(const usockaddr *usa)
 	return 0;
 }
 
-static int
-is_safe_ifname(const char *ifname)
-{
-	if (strcmp(ifname, IFNAME_BR) == 0)
-		return 1;
-#if defined(APP_OPENVPN)
-	if (strcmp(ifname, IFNAME_SERVER_TUN) == 0)
-		return 1;
-#endif
-	if (strncmp(ifname, "ppp", 3) == 0 && atoi(ifname+3) >= 10)
-		return 1;
-	return 0;
-}
 /*
- * 读 et_ipv4 -> in_addr
- * 未启用 / 没填 / 格式不对 一律返回 NULL
- */
-static struct in_addr *
-get_et_addr(struct in_addr *out)
-{
-	const char *et_ip;
-	char buf[32];
-	int i;
-
-	if (nvram_get_int("et_enable") != 1)
-		return NULL;
-
-	et_ip = nvram_safe_get("et_ipv4");
-	if (!et_ip || !*et_ip)
-		return NULL;
-
-	/* 面板里可能填成 10.0.0.1/24, 只取 IP 部分 */
-	for (i = 0; i < (int)sizeof(buf) - 1 && et_ip[i] && et_ip[i] != '/'; i++)
-		buf[i] = et_ip[i];
-	buf[i] = '\0';
-
-	if (inet_pton(AF_INET, buf, out) != 1)
-		return NULL;
-
-	return out;
-}
-
-/*
- * 读 /proc/net/route, 按最长前缀匹配查 addr 走哪个接口
+ * 按回包路由判 WAN: 一次遍历 /proc/net/route, 同时记录
+ *   A. dest==0 && msk==0 && RTF_UP 的默认路由接口 (WAN 口) wan_if
+ *   B. 去 addr 的最长前缀匹配接口 rt_if
+ * 二者相同即外网, 不放行; 不同 (LAN / tun / lo / 静态内网路由 / 子网代理) 一律放行。
  *
  * 表里的数值是主机字节序的十六进制, 与 in_addr.s_addr 可直接按位比较
- * (MIPS LE / x86 LE 均已验证)。只认 RTF_UP 表项; 默认路由掩码为 0,
- * 没有更具体的路由时才轮到它。命中返回 0 并带回接口名, 否则返回 -1。
+ * (MIPS LE / x86 LE 均已验证), 不加 ntohl。只认 RTF_UP (flags & 0x1) 表项;
+ * (dest & msk) == (addr & msk) 且 msk 最大者为最长前缀命中。
+ * 打不开文件 / 无表头 / 无默认路由 / 无匹配路由一律保守返回 1 (视为外网)。
  */
 static int
-route_ifname(unsigned long addr, char *ifname, size_t iflen)
+is_wan_ipaddr(unsigned long addr)
 {
 	FILE *fp;
-	char line[256], ifn[32];
+	char line[256], ifn[32], wan_if[32] = "", rt_if[32] = "";
 	unsigned long dest, gw, flags, refcnt, use, metric, msk, best = 0;
-	int found = 0;
+	int have_wan = 0, found = 0;
 
 	fp = fopen("/proc/net/route", "r");
 	if (!fp)
-		return -1;
+		return 1;
 
 	if (!fgets(line, sizeof(line), fp)) {	/* 表头 */
 		fclose(fp);
-		return -1;
+		return 1;
 	}
 
 	while (fgets(line, sizeof(line), fp)) {
@@ -402,81 +363,34 @@ route_ifname(unsigned long addr, char *ifname, size_t iflen)
 			continue;
 		if (!(flags & 0x1))		/* RTF_UP */
 			continue;
+		if (dest == 0 && msk == 0) {	/* 默认路由 = WAN 口 */
+			snprintf(wan_if, sizeof(wan_if), "%s", ifn);
+			have_wan = 1;
+		}
 		if ((dest & msk) != (addr & msk))
 			continue;
 		if (found && msk <= best)	/* 前缀更长者优先 */
 			continue;
 		best = msk;
 		found = 1;
-		snprintf(ifname, iflen, "%s", ifn);
-		if (msk == 0xffffffffUL)	/* 主机路由, 不会更长 */
-			break;
+		snprintf(rt_if, sizeof(rt_if), "%s", ifn);
 	}
 
 	fclose(fp);
 
-	return found ? 0 : -1;
-}
+	if (!have_wan || !found)
+		return 1;			/* 保守: 无默认路由 / 无匹配路由 */
 
-/*
- * 源地址是不是从 EasyTier 隧道进来的
- *
- * 判据不取 tun 的掩码 (万一变成 /32 就只剩自己一个地址, 判定立即失效),
- * 而是问内核: 去这个源地址的路由走哪个接口? 是 EasyTier 那个 tun 就算。
- *
- * 这样写有两个好处:
- *   1. 与掩码无关 —— /24、/32、甚至将来换协议换网段都不影响;
- *   2. 自洽 —— 客户端能把面板打开, 就说明回包路由一定指向 tun,
- *      否则 TCP 根本握不上手, 这个判据不可能比实际链路更严。
- *
- * tun 接口仍要求真实存在: 内核里有接口持有 et_ipv4 且 UP。接口名不写死,
- * tun0 / tun1 / et0 都行。
- */
-static int
-is_et_tun_route(const struct in_addr *ip4, const struct in_addr *et4p)
-{
-	struct ifaddrs *ifa, *ife;
-	char et_if[32] = "", rt_if[32] = "";
-
-	if (!ip4 || !et4p)
-		return 0;
-
-	if (getifaddrs(&ifa) < 0)
-		return 0;
-	for (ife = ifa; ife; ife = ife->ifa_next) {
-		if (!ife->ifa_addr || !ife->ifa_name)
-			continue;
-		if (!(ife->ifa_flags & IFF_UP))
-			continue;
-		if (ife->ifa_addr->sa_family != AF_INET)
-			continue;
-		if (((struct sockaddr_in *)ife->ifa_addr)->sin_addr.s_addr != et4p->s_addr)
-			continue;
-		snprintf(et_if, sizeof(et_if), "%s", ife->ifa_name);
-		break;
-	}
-	freeifaddrs(ifa);
-
-	if (!et_if[0])
-		return 0;			/* tun 不存在或未 UP */
-
-	if (route_ifname((unsigned long) ip4->s_addr, rt_if, sizeof(rt_if)) != 0)
-		return 0;
-
-	return (strcmp(rt_if, et_if) == 0);
+	return (strcmp(rt_if, wan_if) == 0);
 }
 
 static int
 is_safe_ipaddr(const uaddr *ip)
 {
-	int result = 0;
-	struct ifaddrs *ifa, *ife;
-	struct in_addr et4;
-	struct in_addr *et4p;
-	const struct in_addr *addr4, *mask4, *ip4 = NULL;
+	const struct in_addr *ip4 = NULL;
 #if defined (USE_IPV6)
 	struct in_addr ip4_6;
-	const struct in6_addr *addr6, *mask6, *ip6 = NULL;
+	const struct in6_addr *ip6 = NULL;
 
 	if (ip->family == AF_INET6) {
 		ip6 = &ip->addr.in6;
@@ -494,92 +408,9 @@ is_safe_ipaddr(const uaddr *ip)
 	else
 		return 0;
 
-	/* 经 EasyTier 隧道进来的源地址: 按内核路由判定, 与 tun 掩码无关 */
-	et4p = get_et_addr(&et4);
-	if (is_et_tun_route(ip4, et4p))
-		return 1;
-
-	if (getifaddrs(&ifa) < 0)
-		return 0;
-
-	for (ife = ifa; ife; ife = ife->ifa_next) {
-		if (!ife->ifa_addr)
-			continue;
-		if (!(ife->ifa_flags & IFF_UP))
-			continue;
-		if (!ife->ifa_name)
-			continue;
-		if (!is_safe_ifname(ife->ifa_name))
-			continue;
-#if defined (USE_IPV6)
-		if (ip6 && ife->ifa_addr->sa_family == AF_INET6) {
-			addr6 = &((struct sockaddr_in6 *)ife->ifa_addr)->sin6_addr;
-			mask6 = &((struct sockaddr_in6 *)ife->ifa_netmask)->sin6_addr;
-			if (IN6_IS_ADDR_LINKLOCAL(addr6))
-				continue;
-			
-			if ((addr6->s6_addr32[0] & mask6->s6_addr32[0]) == (ip6->s6_addr32[0] & mask6->s6_addr32[0]) &&
-			    (addr6->s6_addr32[1] & mask6->s6_addr32[1]) == (ip6->s6_addr32[1] & mask6->s6_addr32[1]) &&
-			    (addr6->s6_addr32[2] & mask6->s6_addr32[2]) == (ip6->s6_addr32[2] & mask6->s6_addr32[2]) &&
-			    (addr6->s6_addr32[3] & mask6->s6_addr32[3]) == (ip6->s6_addr32[3] & mask6->s6_addr32[3])) {
-				result = 1;
-				break;
-			}
-		} else
-#endif
-		if (ip4 && ife->ifa_addr->sa_family == AF_INET) {
-			if ((ife->ifa_flags & IFF_POINTOPOINT) && ife->ifa_dstaddr)
-				addr4 = &((struct sockaddr_in *)ife->ifa_dstaddr)->sin_addr;
-			else
-				addr4 = &((struct sockaddr_in *)ife->ifa_addr)->sin_addr;
-			mask4 = &((struct sockaddr_in *)ife->ifa_netmask)->sin_addr;
-			if (mask4->s_addr == INADDR_ANY || addr4->s_addr == INADDR_BROADCAST)
-				continue;
-			
-			if ((addr4->s_addr & mask4->s_addr) == (ip4->s_addr & mask4->s_addr)) {
-				result = 1;
-				break;
-			}
-		}
-	}
-
-	freeifaddrs(ifa);
-
-	return result;
-}
-
-/*
- * 收窄版兜底: 只认 RFC1918 三段私网地址, 供 et_enable=1 时放行私网来源。
- * 兼容 IPv4-mapped IPv6; 非 IPv4 / 非映射地址一律返回 0。
- */
-static int
-is_private_ipaddr(const uaddr *ip)
-{
-	unsigned long a;
-	const struct in_addr *ip4 = NULL;
-#if defined (USE_IPV6)
-	struct in_addr ip4_6;
-	const struct in6_addr *ip6;
-
-	if (ip->family == AF_INET6) {
-		ip6 = &ip->addr.in6;
-		if (IN6_IS_ADDR_V4MAPPED(ip6)) {
-			ip4_6.s_addr = ip6->s6_addr32[3];
-			ip4 = &ip4_6;
-		}
-	} else
-#endif
-	if (ip->family == AF_INET)
-		ip4 = &ip->addr.in4;
-
 	if (!ip4)
-		return 0;
-
-	a = (unsigned long) ntohl(ip4->s_addr);
-	if ((a & 0xff000000UL) == 0x0a000000UL) return 1;
-	if ((a & 0xfff00000UL) == 0xac100000UL) return 1;
-	if ((a & 0xffff0000UL) == 0xc0a80000UL) return 1;
-	return 0;
+		return 0;		/* 原生 IPv6 来源: /proc/net/route 只有 IPv4 表, 保守不放行 */
+	return !is_wan_ipaddr((unsigned long) ip4->s_addr);
 }
 
 void
@@ -598,7 +429,7 @@ int
 get_login_safe(void)
 {
 	if (login_ip.len == 0)
-		return 0;
+		return login_safe;
 
 #if defined (SUPPORT_HTTPS)
 	if (http_is_ssl)
@@ -620,13 +451,6 @@ http_login(const uaddr *ip_now)
 		ether_etoa(mac, login_mac);
 	else
 		login_mac[0] = 0;
-
-	if (!get_ap_mode())
-		login_safe = is_safe_ipaddr(ip_now) ||
-		             (nvram_get_int("et_enable") == 1 &&
-		              is_private_ipaddr(ip_now));
-	else
-		login_safe = 1;
 
 	login_timestamp = uptime();
 
@@ -689,6 +513,8 @@ http_logout(const uaddr *ip_now)
 static int
 http_login_check(const uaddr *ip_now)
 {
+	login_safe = get_ap_mode() ? 1 : is_safe_ipaddr(ip_now);
+
 	if (is_uaddr_localhost(ip_now))
 		return 1;
 
@@ -700,6 +526,7 @@ http_login_check(const uaddr *ip_now)
 
 	if ((unsigned long)(uptime() - login_timestamp) > LOGIN_TIMEOUT) {
 		reset_login_data();
+		login_safe = get_ap_mode() ? 1 : is_safe_ipaddr(ip_now);
 		return 2;
 	}
 
