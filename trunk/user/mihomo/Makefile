@@ -24,7 +24,7 @@ romfs:
 	# -p +x: 显式补上可执行权限
 	$(ROMFSINST) -S -p +x $(THISDIR)/mihomo /usr/bin/mihomo
 	$(ROMFSINST) -S -p +x $(THISDIR)/mihomo-start /usr/bin/mihomo-start
-	$(ROMFSINST) -S $(THISDIR)/dns-sync.awk /usr/share/mihomo/dns-sync.awk
+	$(ROMFSINST) -d -S $(THISDIR)/dns-sync.awk /usr/share/mihomo/dns-sync.awk
 	# yacd 面板静态资源 (45 个文件, 1,135,385 B 原始 / squashfs 内约 0.40 MiB)
 	# 【不要打成 tar.gz】: squashfs 自己就是 xz 分块压缩, 再套一层压缩会让
 	# xz 失去跨文件压缩上下文, 压缩率反而变差, 白占约 0.5 MiB。
