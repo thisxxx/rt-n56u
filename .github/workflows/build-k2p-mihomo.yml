@@ -45,7 +45,7 @@ env:
   # easytier raw 字节数: 准备步骤会按实际下载解包结果动态覆盖, 不再手工维护
   EASYTIER_SIZE: 0
   # yacd public/ 原始字节数 (45 个文件)
-  YACD_UI_BYTES: 1135385
+  YACD_UI_BYTES: 1136798
   # geo 数据(精简版): 只含 CN/JP 与常用集合, 合计约 0.5 MiB, 能塞进固件
   GEO_BASE: https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest
   GEOIP_SIZE: 0
