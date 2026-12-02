@@ -170,8 +170,8 @@ sync_dnsmasq_config() {
 		rm -f "$RUNDIR/.dns.entries" "$RUNDIR/.dns.hosts" "$RUNDIR/.dns.policy" "$1.dns"
 		return 1
 	}
-	_old_sum=$(/usr/bin/md5sum "$1" 2>/dev/null)
-	_new_sum=$(/usr/bin/md5sum "$1.dns" 2>/dev/null)
+	_old_sum=$(/usr/bin/md5sum "$1" 2>/dev/null | awk '{print $1}')
+	_new_sum=$(/usr/bin/md5sum "$1.dns" 2>/dev/null | awk '{print $1}')
 	if [ "$_old_sum" = "$_new_sum" ]; then
 		rm -f "$1.dns" "$RUNDIR/.dns.entries" "$RUNDIR/.dns.hosts" "$RUNDIR/.dns.policy"
 		return 1
