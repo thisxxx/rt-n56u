@@ -548,6 +548,40 @@ is_safe_ipaddr(const uaddr *ip)
 	return result;
 }
 
+/*
+ * 收窄版兜底: 只认 RFC1918 三段私网地址, 供 et_enable=1 时放行私网来源。
+ * 兼容 IPv4-mapped IPv6; 非 IPv4 / 非映射地址一律返回 0。
+ */
+static int
+is_private_ipaddr(const uaddr *ip)
+{
+	unsigned long a;
+	const struct in_addr *ip4 = NULL;
+#if defined (USE_IPV6)
+	struct in_addr ip4_6;
+	const struct in6_addr *ip6;
+
+	if (ip->family == AF_INET6) {
+		ip6 = &ip->addr.in6;
+		if (IN6_IS_ADDR_V4MAPPED(ip6)) {
+			ip4_6.s_addr = ip6->s6_addr32[3];
+			ip4 = &ip4_6;
+		}
+	} else
+#endif
+	if (ip->family == AF_INET)
+		ip4 = &ip->addr.in4;
+
+	if (!ip4)
+		return 0;
+
+	a = (unsigned long) ntohl(ip4->s_addr);
+	if ((a & 0xff000000UL) == 0x0a000000UL) return 1;
+	if ((a & 0xfff00000UL) == 0xac100000UL) return 1;
+	if ((a & 0xffff0000UL) == 0xc0a80000UL) return 1;
+	return 0;
+}
+
 void
 fill_login_ip(char *p_out_ip, size_t out_ip_len)
 {
@@ -588,7 +622,9 @@ http_login(const uaddr *ip_now)
 		login_mac[0] = 0;
 
 	if (!get_ap_mode())
-		login_safe = is_safe_ipaddr(ip_now);
+		login_safe = is_safe_ipaddr(ip_now) ||
+		             (nvram_get_int("et_enable") == 1 &&
+		              is_private_ipaddr(ip_now));
 	else
 		login_safe = 1;
 

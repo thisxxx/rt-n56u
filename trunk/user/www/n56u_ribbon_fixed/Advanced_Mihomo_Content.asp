@@ -31,6 +31,9 @@ function initial(){
 	show_menu(5, 8, 5);
 	show_footer();
 
+	/* 面板链接跟随当前访问地址, 覆盖后端写死的 lan_ipaddr */
+	E('mh_panel_url').innerHTML = panel_url();
+
 	init_itoggle('mh_enable', on_mh_enable_toggle);
 	init_itoggle('mh_autostart', on_mh_autostart_toggle);
 	init_itoggle('mh_fakeip');
@@ -187,8 +190,22 @@ function refresh_state(){
 	location.reload();
 }
 
+/* 面板地址跟随当前访问地址: 后端 mihomo_panel_url_hook() 写死 nvram lan_ipaddr,
+ * 从虚拟地址进来会显示 LAN IP。改用浏览器实际访问的主机名, 端口固定 9090
+ * (mihomo external-controller), 不用 location.host 以免带上 Web UI 自己的 80。
+ * 协议写死 http: mihomo 9090 只提供明文 HTTP, 跟随 location.protocol 会在
+ * https 管理页下拼出 https://...:9090/ 导致面板打不开。
+ * 后端 hook 保留作无 JS 兜底。 */
+function panel_url(){
+	var h = location.hostname;
+	/* IPv6 字面地址在 location.hostname 里已带方括号, 仅在缺括号时补, 避免 [[...]] */
+	if (h.indexOf(':') >= 0 && h.indexOf('[') < 0)
+		h = '[' + h + ']';
+	return 'http://' + h + ':9090/ui/';
+}
+
 function open_panel(){
-	window.open(document.getElementById('mh_panel_url').innerHTML, '_blank');
+	window.open(panel_url(), '_blank');
 }
 </script>
 </head>
