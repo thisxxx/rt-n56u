@@ -463,42 +463,54 @@ EOF
 	done
 	if [ ! -f "$user_dnsmasq_conf" ] ; then
 		cat > "$user_dnsmasq_conf" <<EOF
-# Custom user conf file for dnsmasq
-# Please add needed params only!
+# Custom user conf file for dnsmasq / dnsmasq 用户自定义配置文件
+# Please add needed params only! / 只填写你需要的参数，其余保持注释状态！
 
-### Web Proxy Automatic Discovery (WPAD)
+### Web Proxy Automatic Discovery (WPAD) / Web 代理自动发现
 dhcp-option=252,"\n"
 
-### Set the limit on DHCP leases, the default is 150
+### Set the limit on DHCP leases, the default is 150 / 设置 DHCP 租约数量上限，默认 150
 #dhcp-lease-max=150
 
 ### Add local-only domains, queries are answered from hosts or DHCP only
+### 添加本地专用域名，这类域名只从 hosts 或 DHCP 应答，不向外网查询
 #local=/router/localdomain/
 
-### Examples:
+### Examples / 示例
 
-### Enable built-in TFTP server
+### Specify upstream DNS server for a domain / 为指定域名指定上游 DNS 服务器
+### One server per line; a bare root domain also covers all its subdomains
+### 每行一条；填裸根域即包含其所有子域
+#server=/example.com/223.5.5.5
+#server=/example.com/119.29.29.29
+
+### Map a domain (and all subdomains) to a fixed IP / 把域名（含所有子域）解析到固定 IP
+### Use a bare root domain, do NOT write *.example.com
+### 填裸根域，不要写 *.example.com
+#address=/example.com/192.168.2.3
+
+### Enable built-in TFTP server / 启用内置 TFTP 服务器
 #enable-tftp
 
-### Set the root directory for files available via TFTP.
+### Set the root directory for files available via TFTP / 设置 TFTP 根目录
 #tftp-root=/opt/srv/tftp
 
-### Make the TFTP server more secure
+### Make the TFTP server more secure / 提高 TFTP 服务器安全性
 #tftp-secure
 
-### Set the boot filename for netboot/PXE
+### Set the boot filename for netboot/PXE / 设置 netboot/PXE 启动文件名
 #dhcp-boot=pxelinux.0
 
-### Log for all queries
+### Log for all queries / 记录所有查询日志
 #log-queries
 
-### Keep DHCP host name valid at any times
+### Keep DHCP host name valid at any times / 始终保持 DHCP 主机名有效
 #dhcp-to-host
 
 EOF
 	if [ -f /usr/bin/vlmcsd ]; then
 		cat >> "$user_dnsmasq_conf" <<EOF
-### vlmcsd related
+### vlmcsd related / vlmcsd 相关（KMS 激活）
 srv-host=_vlmcs._tcp,my.router,1688,0,100
 
 EOF
@@ -506,7 +518,7 @@ EOF
 
 	if [ -f /usr/bin/wing ]; then
 		cat >> "$user_dnsmasq_conf" <<EOF
-# Custom domains to gfwlist
+# Custom domains to gfwlist / 添加到 gfwlist 的自定义域名
 #gfwlist=mit.edu
 #gfwlist=openwrt.org,lede-project.org
 #gfwlist=github.com,github.io,githubusercontent.com
@@ -516,7 +528,7 @@ EOF
 
 	if [ -d $dir_gfwlist ]; then
 		cat >> "$user_dnsmasq_conf" <<EOF
-### gfwlist related (resolve by port 5353)
+### gfwlist related (resolve by port 5353) / gfwlist 相关（由 5353 端口解析）
 #min-cache-ttl=3600
 #conf-dir=/etc/storage/gfwlist
 
