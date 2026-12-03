@@ -331,22 +331,31 @@ is_http_client_allowed(const usockaddr *usa)
 
 /*
  * 按回包路由判 WAN: 一次遍历 /proc/net/route, 同时记录
- *   A. dest==0 && msk==0 && RTF_UP 的默认路由接口 (WAN 口) wan_if
+ *   A. 所有 dest==0 && msk==0 && RTF_UP 的默认路由接口 (WAN 口集合) wan_ifs
  *   B. 去 addr 的最长前缀匹配接口 rt_if
- * 二者相同即外网, 不放行; 不同 (LAN / tun / lo / 静态内网路由 / 子网代理) 一律放行。
+ * rt_if 命中 WAN 口集合中任一接口即判外网, 不放行; 一个都不命中
+ * (LAN / tun / lo / 静态内网路由 / 子网代理) 一律放行。
+ *
+ * 必须用集合而不是单个 wan_if: 多 WAN / 双拨 / ECMP 下可有多条 UP 默认路由
+ * (如 eth3 + ppp0)。若只记住最后一个默认路由接口, 而最长前缀匹配因
+ * "msk <= best 就 continue" 只保留第一条默认路由接口, 二者 strcmp 不等
+ * 会把公网来源误判成内网 (login_safe=1), 造成权限绕过。收齐全部默认路由
+ * 接口后, rt_if 只要命中其一即判外网, 单 WAN 场景行为不变。
  *
  * 表里的数值是主机字节序的十六进制, 与 in_addr.s_addr 可直接按位比较
  * (MIPS LE / x86 LE 均已验证), 不加 ntohl。只认 RTF_UP (flags & 0x1) 表项;
  * (dest & msk) == (addr & msk) 且 msk 最大者为最长前缀命中。
- * 打不开文件 / 无表头 / 无默认路由 / 无匹配路由一律保守返回 1 (视为外网)。
+ * 打不开文件 / 无表头 / 无默认路由 / 无匹配路由 / 默认路由超过 8 条
+ * 一律保守返回 1 (视为外网)。
  */
 static int
 is_wan_ipaddr(unsigned long addr)
 {
 	FILE *fp;
-	char line[256], ifn[32], wan_if[32] = "", rt_if[32] = "";
+	char line[256], ifn[32], rt_if[32] = "";
+	char wan_ifs[8][32];
 	unsigned long dest, gw, flags, refcnt, use, metric, msk, best = 0;
-	int have_wan = 0, found = 0;
+	int wan_count = 0, found = 0, i;
 
 	fp = fopen("/proc/net/route", "r");
 	if (!fp)
@@ -364,8 +373,9 @@ is_wan_ipaddr(unsigned long addr)
 		if (!(flags & 0x1))		/* RTF_UP */
 			continue;
 		if (dest == 0 && msk == 0) {	/* 默认路由 = WAN 口 */
-			snprintf(wan_if, sizeof(wan_if), "%s", ifn);
-			have_wan = 1;
+			if (wan_count < 8)
+				snprintf(wan_ifs[wan_count], sizeof(wan_ifs[0]), "%s", ifn);
+			wan_count++;
 		}
 		if ((dest & msk) != (addr & msk))
 			continue;
@@ -378,10 +388,14 @@ is_wan_ipaddr(unsigned long addr)
 
 	fclose(fp);
 
-	if (!have_wan || !found)
-		return 1;			/* 保守: 无默认路由 / 无匹配路由 */
+	if (!found || wan_count == 0 || wan_count > 8)
+		return 1;			/* 保守: 无匹配路由 / 无默认路由 / 默认路由过多 */
 
-	return (strcmp(rt_if, wan_if) == 0);
+	for (i = 0; i < wan_count; i++) {
+		if (strcmp(rt_if, wan_ifs[i]) == 0)
+			return 1;		/* 命中任一 WAN 口 => 外网, 不放行 */
+	}
+	return 0;
 }
 
 static int
@@ -390,16 +404,12 @@ is_safe_ipaddr(const uaddr *ip)
 	const struct in_addr *ip4 = NULL;
 #if defined (USE_IPV6)
 	struct in_addr ip4_6;
-	const struct in6_addr *ip6 = NULL;
 
 	if (ip->family == AF_INET6) {
-		ip6 = &ip->addr.in6;
-		
 		/* check IPv4-Mapped IPv6 Addresses */
-		if (IN6_IS_ADDR_V4MAPPED(ip6)) {
-			ip4_6.s_addr = ip6->s6_addr32[3];
+		if (IN6_IS_ADDR_V4MAPPED(&ip->addr.in6)) {
+			ip4_6.s_addr = ip->addr.in6.s6_addr32[3];
 			ip4 = &ip4_6;
-			ip6 = NULL;
 		}
 	} else
 #endif
