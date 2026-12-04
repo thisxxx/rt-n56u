@@ -461,7 +461,8 @@ EOF
 	for i in dnsmasq.conf hosts ; do
 		[ -f "$dir_storage/$i" ] && mv -n "$dir_storage/$i" "$dir_dnsmasq"
 	done
-	if [ ! -f "$user_dnsmasq_conf" ] ; then
+	# 文件不存在或内容为空(例如面板里清空后保存)都写入默认模板, 让用户能看到中文说明与示例
+	if [ ! -s "$user_dnsmasq_conf" ] ; then
 		cat > "$user_dnsmasq_conf" <<EOF
 # Custom user conf file for dnsmasq / dnsmasq 用户自定义配置文件
 # Please add needed params only! / 只填写你需要的参数，其余保持注释状态！
