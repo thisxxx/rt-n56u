@@ -266,6 +266,13 @@ function refresh_state(){
                                         </tr>
 
                                         <tr>
+                                            <th>对等节点 <code>-p</code><br><span style="font-weight: normal; color: #999;">可多份，多个用空格分隔</span></th>
+                                            <td>
+                                                <input type="text" class="input" size="60" style="width: 92%;" maxlength="512" name="et_peers" value="<% nvram_get_x("","et_peers"); %>" placeholder="tcp://公网节点:11010 tcp://另一个节点:11010">
+                                                <div style="color: #999; margin-top: 4px;">多个值用空格分隔，例：tcp://a:11010 tcp://b:11010（单个值里不能有空格）</div>
+                                            </td>
+                                        </tr>
+                                        <tr>
                                             <th>关闭虚拟网卡 <code>--no-tun</code><br><span style="font-weight: normal; color: #999;">默认不打开</span></th>
                                             <td>
                                                 <div class="main_itoggle">
@@ -356,13 +363,6 @@ function refresh_state(){
                                             </td>
                                         </tr>
 
-                                        <tr>
-                                            <th>对等节点 <code>-p</code><br><span style="font-weight: normal; color: #999;">可多份，多个用空格分隔</span></th>
-                                            <td>
-                                                <input type="text" class="input" size="60" style="width: 92%;" maxlength="512" name="et_peers" value="<% nvram_get_x("","et_peers"); %>" placeholder="tcp://公网节点:11010 tcp://另一个节点:11010">
-                                                <div style="color: #999; margin-top: 4px;">多个值用空格分隔，例：tcp://a:11010 tcp://b:11010（单个值里不能有空格）</div>
-                                            </td>
-                                        </tr>
 
                                         <tr>
                                             <th>子网代理 <code>-n</code><br><span style="font-weight: normal; color: #999;">可多份，多个用空格分隔</span></th>
