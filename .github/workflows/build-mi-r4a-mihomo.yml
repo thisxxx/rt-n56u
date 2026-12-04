@@ -30,7 +30,7 @@ env:
   # easytier: 与 K2P 保持一致, CI 内现拉 lite v0.2.9 (含 dhcp-ipv4 feature)
   # 大小由准备步骤按实际解包结果动态写入 GITHUB_ENV, 不再手工维护
   EASYTIER_SIZE: 0
-  EASYTIER_URL: https://github.com/thisxxx/EasyTier/releases/download/lite-v0.3.1-20261204-2bf8bbd/easytier-lite-linux-mipsel.zip
+  EASYTIER_URL: https://github.com/thisxxx/EasyTier/releases/download/lite-v0.3.2-20261204-b95a20b/easytier-lite-linux-mipsel.zip
   # squashfs 块大小 (trunk/vendors/Ralink/MT7621/Makefile 里 mksquashfs -b)
   # R4A 只有 14.50 MiB 分区, 且要塞 mihomo(30.8MB) + easytier(7.8MB) + yacd + geo,
   # 512K 块装不下(实测超限 32,638 B)。提到 1M: mihomo 省 198,976 B, easytier 省 73,668 B,

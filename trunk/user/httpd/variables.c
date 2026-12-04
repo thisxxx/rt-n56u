@@ -965,6 +965,8 @@
 			 * 生效了、日志也刷新了, 实际 nvram 一个字没变 */
 			{"et_dhcp", "", NULL, EVM_BLOCK_UNSAFE},
 			{"et_notun", "", NULL, EVM_BLOCK_UNSAFE},
+			{"et_kcp_proxy", "", NULL, EVM_BLOCK_UNSAFE},
+			{"et_exit_node", "", NULL, EVM_BLOCK_UNSAFE},
 			{"et_hostname", "", NULL, EVM_BLOCK_UNSAFE},
 			{"et_listeners", "", NULL, EVM_BLOCK_UNSAFE},
 			{"et_no_listener", "", NULL, EVM_BLOCK_UNSAFE},

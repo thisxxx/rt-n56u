@@ -132,6 +132,8 @@ do_start() {
 	# 想看详细日志时在面板显式选 info/debug。
 	[ -z "$LV" ] && LV=error
 	NO_LISTEN=$(get et_no_listener)
+	KCP_PROXY=$(get et_kcp_proxy)
+	EXIT_NODE=$(et_norm "$(get et_exit_node)")
 
 	[ -x "$BIN" ] || { log "错误: 找不到 $BIN"; return 1; }
 	[ -n "$NN" ] || { log "错误: 网络名 et_network_name 为空, 拒绝启动"; return 2; }
@@ -144,12 +146,18 @@ do_start() {
 	# DHCP 自动获取虚拟 IP (-d/--dhcp): 只在 IPv4 留空时生效, 由网络内开 DHCP 的节点分一个;
 	# 填了静态 IP 就不传, 避免两种来源打架
 	[ "$(get et_dhcp)" = "1" ] && [ -z "$IP" ] && set -- "$@" -d
-	# 虚拟网卡 (TUN): lite 0.3.1+ 默认开启, 不传任何 tun 参数;
+	# 出口节点 (--exit-node): 填对方节点的虚拟 IP, 本机流量经该节点出公网; 留空不传, 本机直连
+	[ -n "$EXIT_NODE" ] && set -- "$@" --exit-node "$EXIT_NODE"
+	# 虚拟网卡 (TUN): lite 默认开启, 不传任何 tun 参数;
 	# 界面「关闭虚拟网卡」开关打开 (et_notun=1) 时才传 --no-tun 显式关掉
 	if [ "$(get et_notun)" = "1" ]; then
 		set -- "$@" --no-tun
 		log "虚拟网卡: 已关闭 (--no-tun)"
 	fi
+
+	# KCP 代理 (--enable-kcp-proxy): 用 KCP over UDP 承载流量, 弱网/高丢包时更稳,
+	# 代价是多耗 CPU; 开关打开 (et_kcp_proxy=1) 才传, 默认不传
+	[ "$KCP_PROXY" = "1" ] && set -- "$@" --enable-kcp-proxy
 
 	# 主机名 (--hostname): 纯透传, 留空不传
 	[ -n "$HN" ] && set -- "$@" --hostname "$HN"

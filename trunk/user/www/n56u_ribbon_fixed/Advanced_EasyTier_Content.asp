@@ -35,6 +35,7 @@ var $j = jQuery.noConflict();
 	init_itoggle('et_autostart');
 	init_itoggle('et_dhcp');
 	init_itoggle('et_notun');
+	init_itoggle('et_kcp_proxy');
 	init_itoggle('et_no_listener');
 
 	if (!login_safe())
@@ -276,7 +277,31 @@ function refresh_state(){
                                                     <input type="radio" value="1" name="et_notun" id="et_notun_1" <% nvram_match_x("", "et_notun", "1", "checked"); %>><#checkbox_Yes#>
                                                     <input type="radio" value="0" name="et_notun" id="et_notun_0" <% nvram_match_x("", "et_notun", "0", "checked"); %>><#checkbox_No#>
                                                 </div>
-                                                <span style="color: #999; margin-left: 8px;">0.3.1+ 默认开 TUN，无需配置；打开此开关才传 --no-tun 关闭（只当中继 / 子网代理的节点可关）</span>
+                                                <span style="color: #999; margin-left: 8px;">默认开 TUN，无需配置；打开此开关才传 --no-tun 关闭（只当中继 / 子网代理的节点可关）</span>
+                                            </td>
+                                        </tr>
+
+                                        <tr>
+                                            <th>KCP 代理 <code>--enable-kcp-proxy</code><br><span style="font-weight: normal; color: #999;">默认关闭</span></th>
+                                            <td>
+                                                <div class="main_itoggle">
+                                                    <div id="et_kcp_proxy_on_of">
+                                                        <input type="checkbox" id="et_kcp_proxy_fake" <% nvram_match_x("", "et_kcp_proxy", "1", "value=1 checked"); %><% nvram_match_x("", "et_kcp_proxy", "0", "value=0"); %>
+                                                    </div>
+                                                </div>
+                                                <div style="position: absolute; margin-left: -10000px;">
+                                                    <input type="radio" value="1" name="et_kcp_proxy" id="et_kcp_proxy_1" <% nvram_match_x("", "et_kcp_proxy", "1", "checked"); %>><#checkbox_Yes#>
+                                                    <input type="radio" value="0" name="et_kcp_proxy" id="et_kcp_proxy_0" <% nvram_match_x("", "et_kcp_proxy", "0", "checked"); %>><#checkbox_No#>
+                                                </div>
+                                                <span style="color: #999; margin-left: 8px;">打开后流量改走 KCP over UDP，弱网 / 高丢包链路更稳；代价是多耗 CPU，默认不传该参数</span>
+                                            </td>
+                                        </tr>
+
+                                        <tr>
+                                            <th>出口节点 <code>--exit-node</code><br><span style="font-weight: normal; color: #999;">选填</span></th>
+                                            <td>
+                                                <input type="text" class="input" size="32" maxlength="64" name="et_exit_node" value="<% nvram_get_x("","et_exit_node"); %>" placeholder="10.1.1.1">
+                                                <div style="color: #999; margin-top: 4px;">填对方节点的虚拟 IP，本机流量经该节点出公网；留空则不传该参数，本机直连。</div>
                                             </td>
                                         </tr>
 
@@ -403,7 +428,9 @@ function refresh_state(){
                                             <tr><td style="padding: 2px 6px;"><code>--network-secret</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">网络密钥，需与其它节点一致</td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--ipv4</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">静态虚拟地址，带掩码如 <code>10.126.126.1/24</code>；留空则不传</td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--dhcp</code></td><td style="padding: 2px 6px;"><code>-d</code></td><td style="padding: 2px 6px;">由网络内开 DHCP 的节点自动分配虚拟 IP（<b>不是</b>守护进程）</td><td style="padding: 2px 6px;">开关</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--no-tun</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">关闭虚拟网卡（0.3.1+ <b>默认建</b>，加了才不建），只当中继 / 子网代理时可加</td><td style="padding: 2px 6px;">开关</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--no-tun</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">关闭虚拟网卡（<b>默认建</b>，加了才不建），只当中继 / 子网代理时可加</td><td style="padding: 2px 6px;">开关</td></tr>
+<tr><td style="padding: 2px 6px;"><code>--exit-node</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">出口节点：填对方节点的虚拟 IP，本机流量经它出公网；留空不传，本机直连</td><td style="padding: 2px 6px;">可填</td></tr>
+<tr><td style="padding: 2px 6px;"><code>--enable-kcp-proxy</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">用 KCP over UDP 承载流量，弱网 / 高丢包链路更稳，代价是多耗 CPU</td><td style="padding: 2px 6px;">开关</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--peers</code></td><td style="padding: 2px 6px;"><code>-p</code></td><td style="padding: 2px 6px;">对等节点地址，如 <code>tcp://公网节点:11010</code>，可重复</td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--proxy-networks</code></td><td style="padding: 2px 6px;"><code>-n</code></td><td style="padding: 2px 6px;">子网代理，可重复；支持映射写法 <code>本网段-&gt;对端网段</code></td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--private-group</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">私有模式白名单 <code>"网络名#密钥"</code>，可重复</td><td style="padding: 2px 6px;">可填</td></tr>
@@ -448,7 +475,7 @@ easytier-lite \
   -d \
   -p tcp://公网节点:11010
 
-# 5) 进虚拟网：0.3.1+ 默认建虚拟网卡（TUN 默认开），已有虚拟 IP（手填或 -d）即可
+# 5) 进虚拟网：默认建虚拟网卡（TUN 默认开），已有虚拟 IP（手填或 -d）即可
 easytier-lite \
   --network-name 你的网络名 \
   --network-secret 你的密钥 \
@@ -461,6 +488,15 @@ easytier-lite \
   --network-secret 你的密钥 \
   --no-tun \
   --no-listener \
+  -p tcp://公网节点:11010
+
+# 7) 出口节点 + KCP 代理：全部流量经对方节点出公网，弱网链路改走 KCP 承载
+easytier-lite \
+  --network-name 你的网络名 \
+  --network-secret 你的密钥 \
+  -d \
+  --exit-node 10.126.126.2 \
+  --enable-kcp-proxy \
   -p tcp://公网节点:11010</pre>
                                         <div style="margin-top: 6px; color: #777;">
                                             <b>本页怎么拼命令行</b>：只把<b>已填 / 已勾</b>的项拼进去，留空的不传。
@@ -471,7 +507,7 @@ easytier-lite \
                                             ② IPv4 留空 + 勾「DHCP 自动分配 (-d)」→ 只传 <code>-d</code>；
                                             ③ 两个都不选 → 本机没有虚拟 IP，仅当中继 / 子网代理用。填了 IPv4 又勾 -d 时<b>以静态 IP 为准</b>，不会两个都传。
                                             <br>
-                                            <b>虚拟网卡（TUN）默认开</b>（0.3.1+）：要进虚拟网被别的节点访问就需要它，无需配置；只当中继 / 子网代理（最省内存）时，打开「关闭虚拟网卡」开关即传 <code>--no-tun</code>。
+                                            <b>虚拟网卡（TUN）默认开</b>：要进虚拟网被别的节点访问就需要它，无需配置；只当中继 / 子网代理（最省内存）时，打开「关闭虚拟网卡」开关即传 <code>--no-tun</code>。
                                             <br>
                                             <b>监听口</b>：不填 <code>-l</code> 时默认监听 <code>tcp+udp 0.0.0.0:11010</code>，公网可直连的节点需要保留；只想出连不想被连，勾「不监听 <code>--no-listener</code>」。
                                             两者<b>互斥</b>：勾了不监听，就算「监听地址」里填了内容也不会下发（日志会写明已忽略）。
