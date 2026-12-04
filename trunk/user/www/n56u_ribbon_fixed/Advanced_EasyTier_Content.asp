@@ -34,7 +34,7 @@ var $j = jQuery.noConflict();
 	init_itoggle('et_enable');
 	init_itoggle('et_autostart');
 	init_itoggle('et_dhcp');
-	init_itoggle('et_tun');
+	init_itoggle('et_notun');
 	init_itoggle('et_no_listener');
 
 	if (!login_safe())
@@ -265,18 +265,18 @@ function refresh_state(){
                                         </tr>
 
                                         <tr>
-                                            <th>虚拟网卡 <code>--tun</code><br><span style="font-weight: normal; color: #999;">默认关</span></th>
+                                            <th>关闭虚拟网卡 <code>--no-tun</code><br><span style="font-weight: normal; color: #999;">默认不打开</span></th>
                                             <td>
                                                 <div class="main_itoggle">
-                                                    <div id="et_tun_on_of">
-                                                        <input type="checkbox" id="et_tun_fake" <% nvram_match_x("", "et_tun", "1", "value=1 checked"); %><% nvram_match_x("", "et_tun", "0", "value=0"); %>>
+                                                    <div id="et_notun_on_of">
+                                                        <input type="checkbox" id="et_notun_fake" <% nvram_match_x("", "et_notun", "1", "value=1 checked"); %><% nvram_match_x("", "et_notun", "0", "value=0"); %>>
                                                     </div>
                                                 </div>
                                                 <div style="position: absolute; margin-left: -10000px;">
-                                                    <input type="radio" value="1" name="et_tun" id="et_tun_1" <% nvram_match_x("", "et_tun", "1", "checked"); %>><#checkbox_Yes#>
-                                                    <input type="radio" value="0" name="et_tun" id="et_tun_0" <% nvram_match_x("", "et_tun", "0", "checked"); %>><#checkbox_No#>
+                                                    <input type="radio" value="1" name="et_notun" id="et_notun_1" <% nvram_match_x("", "et_notun", "1", "checked"); %>><#checkbox_Yes#>
+                                                    <input type="radio" value="0" name="et_notun" id="et_notun_0" <% nvram_match_x("", "et_notun", "0", "checked"); %>><#checkbox_No#>
                                                 </div>
-                                                <span style="color: #999; margin-left: 8px;">建虚拟网卡，需要本机有虚拟 IP（手填 IPv4 或勾 DHCP）；只当中继 / 子网代理就不用开</span>
+                                                <span style="color: #999; margin-left: 8px;">0.3.1+ 默认开 TUN，无需配置；打开此开关才传 --no-tun 关闭（只当中继 / 子网代理的节点可关）</span>
                                             </td>
                                         </tr>
 
@@ -403,7 +403,7 @@ function refresh_state(){
                                             <tr><td style="padding: 2px 6px;"><code>--network-secret</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">网络密钥，需与其它节点一致</td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--ipv4</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">静态虚拟地址，带掩码如 <code>10.126.126.1/24</code>；留空则不传</td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--dhcp</code></td><td style="padding: 2px 6px;"><code>-d</code></td><td style="padding: 2px 6px;">由网络内开 DHCP 的节点自动分配虚拟 IP（<b>不是</b>守护进程）</td><td style="padding: 2px 6px;">开关</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--tun</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">创建虚拟网卡（<b>默认不建</b>，加了才建），需先有虚拟 IP</td><td style="padding: 2px 6px;">开关</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--no-tun</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">关闭虚拟网卡（0.3.1+ <b>默认建</b>，加了才不建），只当中继 / 子网代理时可加</td><td style="padding: 2px 6px;">开关</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--peers</code></td><td style="padding: 2px 6px;"><code>-p</code></td><td style="padding: 2px 6px;">对等节点地址，如 <code>tcp://公网节点:11010</code>，可重复</td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--proxy-networks</code></td><td style="padding: 2px 6px;"><code>-n</code></td><td style="padding: 2px 6px;">子网代理，可重复；支持映射写法 <code>本网段-&gt;对端网段</code></td><td style="padding: 2px 6px;">可填</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--private-group</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">私有模式白名单 <code>"网络名#密钥"</code>，可重复</td><td style="padding: 2px 6px;">可填</td></tr>
@@ -448,17 +448,18 @@ easytier-lite \
   -d \
   -p tcp://公网节点:11010
 
-# 5) 要进虚拟网才加 --tun（默认不建），且必须已经有虚拟 IP（手填或 -d）
+# 5) 进虚拟网：0.3.1+ 默认建虚拟网卡（TUN 默认开），已有虚拟 IP（手填或 -d）即可
 easytier-lite \
   --network-name 你的网络名 \
   --network-secret 你的密钥 \
-  -d --tun \
+  -d \
   -p tcp://公网节点:11010
 
-# 6) 纯中继 / 只出不进：不加 IP、不加 --tun，再关掉监听
+# 6) 纯中继 / 只出不进：不加 IP、加 --no-tun 不建虚拟网卡，再关掉监听
 easytier-lite \
   --network-name 你的网络名 \
   --network-secret 你的密钥 \
+  --no-tun \
   --no-listener \
   -p tcp://公网节点:11010</pre>
                                         <div style="margin-top: 6px; color: #777;">
@@ -470,8 +471,7 @@ easytier-lite \
                                             ② IPv4 留空 + 勾「DHCP 自动分配 (-d)」→ 只传 <code>-d</code>；
                                             ③ 两个都不选 → 本机没有虚拟 IP，仅当中继 / 子网代理用。填了 IPv4 又勾 -d 时<b>以静态 IP 为准</b>，不会两个都传。
                                             <br>
-                                            <b>虚拟网卡 <code>--tun</code> 默认关</b>：不开就只当中继 / 子网代理（最省内存）；要进虚拟网被别的节点访问才开。
-                                            没有虚拟 IP 时即使勾了也不启用，脚本会写一行日志说明。
+                                            <b>虚拟网卡（TUN）默认开</b>（0.3.1+）：要进虚拟网被别的节点访问就需要它，无需配置；只当中继 / 子网代理（最省内存）时，打开「关闭虚拟网卡」开关即传 <code>--no-tun</code>。
                                             <br>
                                             <b>监听口</b>：不填 <code>-l</code> 时默认监听 <code>tcp+udp 0.0.0.0:11010</code>，公网可直连的节点需要保留；只想出连不想被连，勾「不监听 <code>--no-listener</code>」。
                                             两者<b>互斥</b>：勾了不监听，就算「监听地址」里填了内容也不会下发（日志会写明已忽略）。

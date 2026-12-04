@@ -2262,7 +2262,7 @@ easytier_write_runner(void)
 		"#!/bin/sh\n"
 		"# 本文件由 Web 界面自动生成, 仅供查看 / 手动执行\n"
 		"# 实际启动由 /usr/bin/easytier-start 直接读 nvram, 不依赖本文件\n"
-		"# --tun 是否可用由 easytier-start 现场探测(lite 版默认关), 本文件不做探测\n\n"
+		"# 虚拟网卡: lite 0.3.1+ 默认开 TUN, 仅关闭时显式传 --no-tun, 本文件不做探测\n\n"
 		"/usr/bin/easytier-core");
 
 	easytier_sh_arg(fp, "--network-name", nvram_safe_get("et_network_name"));
@@ -2272,11 +2272,10 @@ easytier_write_runner(void)
 	 * 填了静态 IP 就不传, 避免两种来源打架 */
 	if (nvram_get_int("et_dhcp") && !*(nvram_safe_get("et_ipv4")))
 		fputs(" -d", fp);
-	/* 虚拟网卡: 与 easytier-start 同规则 —— 必须先有 IP 来源(手填 IPv4 或 -d),
-	 * 没有就不启用. 二进制是否认 --tun 由 easytier-start 现场用 --help 探测 */
-	if (nvram_get_int("et_tun") &&
-	    (*(nvram_safe_get("et_ipv4")) || nvram_get_int("et_dhcp")))
-		fputs(" --tun", fp);
+	/* 虚拟网卡: lite 0.3.1+ 默认开 TUN, 不传任何 tun 参数;
+	 * 界面「关闭虚拟网卡」开关打开 (et_notun=1) 时才显式传 --no-tun 关掉 */
+	if (nvram_get_int("et_notun"))
+		fputs(" --no-tun", fp);
 
 	/* 主机名: 留空不传 */
 	easytier_sh_arg(fp, "--hostname", nvram_safe_get("et_hostname"));

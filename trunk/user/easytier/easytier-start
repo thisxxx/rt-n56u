@@ -144,31 +144,11 @@ do_start() {
 	# DHCP 自动获取虚拟 IP (-d/--dhcp): 只在 IPv4 留空时生效, 由网络内开 DHCP 的节点分一个;
 	# 填了静态 IP 就不传, 避免两种来源打架
 	[ "$(get et_dhcp)" = "1" ] && [ -z "$IP" ] && set -- "$@" -d
-	# 虚拟网卡 (--tun): lite 版默认关; 开启需要 ①二进制认这个参数 ②本机有 IP 来源 ③/dev/net/tun 设备节点
-	# 老版本 lite 不认 --tun, 传了会直接 bail("unknown argument") 导致整个进程起不来,
-	# 所以这里先用 --help 探一次, 不认就跳过, 不让一个可选功能把整条隧道搞死
-	if [ "$(get et_tun)" = "1" ]; then
-		if [ -z "$IP" ] && [ "$(get et_dhcp)" != "1" ]; then
-			log "提示: 未填 IPv4 且未勾 DHCP(无 IP 来源), 虚拟网卡不启用"
-		elif ! "$BIN" --help 2>&1 | grep -q -- "--tun"; then
-			log "提示: 当前 easytier-lite 版本不支持 --tun, 本次跳过 (版本: $("$BIN" -V 2>&1 | head -1))"
-		else
-			# 内核有 CONFIG_TUN=y, 但 Padavan 的 /dev 不一定有 net/tun 这个节点, 缺了就自己建
-			if [ ! -c /dev/net/tun ]; then
-				mkdir -p /dev/net
-				mknod /dev/net/tun c 10 200 2>/dev/null && chmod 600 /dev/net/tun
-				log "已创建设备节点 /dev/net/tun"
-			fi
-			# mknod 成功不代表内核能用: 节点建得出来但 misc 设备没注册时 open() 照样
-			# 返回 ENODEV, 进程会当场退出. 所以这里真开一次做验证, 不通就主动跳过,
-			# 不能让一个可选功能把整条隧道搞死
-			if ( : <>/dev/net/tun ) 2>/dev/null; then
-				set -- "$@" --tun
-				log "虚拟网卡: 已启用 --tun"
-			else
-				log "错误: /dev/net/tun 打不开(内核未编 TUN 或节点无效), 本次跳过 --tun"
-			fi
-		fi
+	# 虚拟网卡 (TUN): lite 0.3.1+ 默认开启, 不传任何 tun 参数;
+	# 界面「关闭虚拟网卡」开关打开 (et_notun=1) 时才传 --no-tun 显式关掉
+	if [ "$(get et_notun)" = "1" ]; then
+		set -- "$@" --no-tun
+		log "虚拟网卡: 已关闭 (--no-tun)"
 	fi
 
 	# 主机名 (--hostname): 纯透传, 留空不传
