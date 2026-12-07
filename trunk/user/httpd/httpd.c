@@ -345,8 +345,12 @@ is_http_client_allowed(const usockaddr *usa)
  * 表里的数值是主机字节序的十六进制, 与 in_addr.s_addr 可直接按位比较
  * (MIPS LE / x86 LE 均已验证), 不加 ntohl。只认 RTF_UP (flags & 0x1) 表项;
  * (dest & msk) == (addr & msk) 且 msk 最大者为最长前缀命中。
- * 打不开文件 / 无表头 / 无默认路由 / 无匹配路由 / 默认路由超过 8 条
- * 一律保守返回 1 (视为外网)。
+ * 打不开文件 / 无表头 / 无匹配路由 / 默认路由超过 8 条
+ * 一律保守返回 1 (视为外网)。无默认路由 (wan_count==0, 设备当前没有
+ * WAN 口) 时不拒绝: WAN 集合为空则"命中 WAN 口"不可能成立, 按总原则
+ * 放行 —— 此刻公网来源本就没有回包路由进不来, 不存在误放行; 若反过来
+ * 保守拒绝, 断外网时内网登录的敏感操作 (应用设置 / SystemCmd / 固件
+ * 升级) 会被全部门禁, 面板按钮点不了。
  */
 static int
 is_wan_ipaddr(unsigned long addr)
@@ -388,8 +392,8 @@ is_wan_ipaddr(unsigned long addr)
 
 	fclose(fp);
 
-	if (!found || wan_count == 0 || wan_count > 8)
-		return 1;			/* 保守: 无匹配路由 / 无默认路由 / 默认路由过多 */
+	if (!found || wan_count > 8)
+		return 1;			/* 保守: 无匹配路由 / 默认路由过多 */
 
 	for (i = 0; i < wan_count; i++) {
 		if (strcmp(rt_if, wan_ifs[i]) == 0)
