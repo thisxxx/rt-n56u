@@ -2410,9 +2410,18 @@ easytier_action_hook(int eid, webs_t wp, int argc, char **argv)
 {
 	int i, enabled, ok;
 	const char *err = NULL;
+	const char *quick;
 
 	if (!get_login_safe()) {
 		websWrite(wp, "<script>parent.easytier_apply_done(0, '当前不是局域网/HTTPS 安全会话, 已拒绝');</script>\n");
+		return 0;
+	}
+
+	/* 快速开关: 面板前两个开关实时生效, 前端只提交单个字段, 其他配置不受影响。
+	   autostart 只存开机自启, 不碰服务; enable 存启用状态后走下面 restart/stop */
+	quick = websGetVar(wp, "et_quick", "");
+	if (!strcmp(quick, "autostart")) {
+		websWrite(wp, "<script>parent.easytier_apply_done(1, '');</script>\n");
 		return 0;
 	}
 

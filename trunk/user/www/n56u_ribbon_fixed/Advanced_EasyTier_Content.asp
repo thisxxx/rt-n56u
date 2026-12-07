@@ -31,8 +31,8 @@ var $j = jQuery.noConflict();
 	show_menu(5, 8, 4);
 	show_footer();
 
-	init_itoggle('et_enable');
-	init_itoggle('et_autostart');
+	init_itoggle('et_enable', et_quick_enable);
+	init_itoggle('et_autostart', et_quick_autostart);
 	init_itoggle('et_dhcp');
 	init_itoggle('et_notun');
 	init_itoggle('et_kcp_proxy');
@@ -43,6 +43,53 @@ var $j = jQuery.noConflict();
 
 	if (!easytier_running())
 		E('et_state_hint').innerHTML = '（当前没有进程在跑）';
+}
+
+
+/* ================= 前两个开关实时生效 ================= */
+
+/* 快速开关: 不整页提交, 只把这一个开关发给 action 页.
+   et_enable 切完立即保存并重启/停止服务; et_autostart 只保存开机自启.
+   action 页回调 easytier_apply_done 后刷新页面, 开关按真实 nvram 状态显示,
+   保存失败时也就自动回滚了. */
+function et_quick_apply(quick, name){
+	if (!login_safe()){
+		alert('当前不是局域网/HTTPS 安全会话，不允许修改 EasyTier');
+		location.reload();
+		return;
+	}
+	if (quick == 'enable' && radio_value(name) == '1' &&
+	    trim_str(document.form.et_network_name.value) == ''){
+		alert('已勾选“启用”，但“网络名”没填。\n不填网络名 EasyTier 起不来。');
+		location.reload();
+		return;
+	}
+	showLoading();
+	var f = document.createElement('form');
+	f.method = 'POST';
+	f.action = '/Advanced_EasyTier_action.asp';
+	f.target = 'hidden_frame';
+	var kv = { 'et_quick': quick, name: radio_value(name),
+	           'action_mode': ' Apply ',
+	           'current_page': 'Advanced_EasyTier_Content.asp',
+	           'next_page': '' };
+	for (var k in kv){
+		var h = document.createElement('input');
+		h.type = 'hidden';
+		h.name = k;
+		h.value = kv[k];
+		f.appendChild(h);
+	}
+	document.body.appendChild(f);
+	f.submit();
+}
+
+function et_quick_enable(){
+	et_quick_apply('enable', 'et_enable');
+}
+
+function et_quick_autostart(){
+	et_quick_apply('autostart', 'et_autostart');
 }
 
 function trim_str(s){
