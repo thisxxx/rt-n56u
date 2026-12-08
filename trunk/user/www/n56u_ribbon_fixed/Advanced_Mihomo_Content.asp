@@ -26,6 +26,13 @@
 
 var $j = jQuery.noConflict();
 
+/* 「启用」的目标状态由 JS 自己维护。
+ * itoggle.js 用 .attr('checked') 去同步隐藏 radio, 浏览器不会因此更新 radio 的
+ * checked 属性, 所以 radio_value('mh_enable_ui') 读到的常是页面加载时的旧值 ——
+ * 之前点「开」实际传上去的是 0, 后端一直执行 stop。这里以变量为准。 */
+var mh_enable_state = '0';
+var mh_pending_target = '';
+
 function initial(){
 	show_banner(1);
 	show_menu(5, 8, 5);
@@ -35,7 +42,8 @@ function initial(){
 	E('mh_panel_url').innerHTML = panel_url();
 
 	init_itoggle('mh_enable', on_mh_enable_toggle);
-	set_itoggle_value('mh_enable', mihomo_running() ? '1' : '0'); /* 启用绑服务状态, 不读 mh_enable */
+	mh_enable_state = mihomo_running() ? '1' : '0'; /* 启用绑服务状态, 不读 mh_enable */
+	set_itoggle_value('mh_enable', mh_enable_state);
 	init_itoggle('mh_autostart', on_mh_autostart_toggle);
 	init_itoggle('mh_fakeip');
 
@@ -65,7 +73,7 @@ function validForm(){
 		alert('当前不是局域网/HTTPS 安全会话，不允许修改 Mihomo');
 		return false;
 	}
-	if (radio_value('mh_enable_ui') == '1'){
+	if (mh_enable_state == '1'){
 		if (trim_str(document.form.mh_sub_url.value) == ''){
 			alert('已勾选“启用”，但订阅地址为空。\n没有配置 mihomo 起不来。');
 			document.form.mh_sub_url.focus();
@@ -110,6 +118,7 @@ function applyRule(){
  * 两个开关都立刻提交, 用 mh_toggle_target 告诉后端本次切的是哪一个,
  * 后端据此只做最小动作 (不弹 confirm, 开关切换是轻量操作)。 */
 function on_mh_enable_toggle(){
+	mh_enable_state = (mh_enable_state === '1') ? '0' : '1';
 	toggle_submit('enable');
 }
 
@@ -134,19 +143,20 @@ function set_itoggle_value(id, v){
 
 function toggle_submit(target){
 	if (!validForm()){
-		/* 校验失败(如启用时订阅地址为空): 还原开关, 避免界面显示与实际 nvram 不一致。
-		 * 回调是在 iToggle 改完值之后才触发的, 所以此处 radio 已是新值,
-		 * 取反即为切换前的旧值 —— 不能用页面加载时的 *_prev, 连续切换后会还原错。 */
-		if (target === 'enable')
-			set_itoggle_value('mh_enable', radio_value('mh_enable_ui') === '1' ? '0' : '1');
+		/* 校验失败(如启用时订阅地址为空): 把开关和状态变量一起还原成切换前的值 */
+		if (target === 'enable'){
+			mh_enable_state = (mh_enable_state === '1') ? '0' : '1';
+			set_itoggle_value('mh_enable', mh_enable_state);
+		}
 		else
 			set_itoggle_value('mh_autostart', radio_value('mh_autostart') === '1' ? '0' : '1');
 		return;
 	}
 	showLoading();
+	mh_pending_target = target;
 	document.form.mh_toggle_target.value = target;
 	/* 启用开关不存 nvram: 把点击后的目标状态单独传给后端 */
-	document.form.mh_toggle_state.value = (target === 'enable') ? radio_value('mh_enable_ui') : '';
+	document.form.mh_toggle_state.value = (target === 'enable') ? mh_enable_state : '';
 	document.form.mh_action.value = 'toggle';
 	/* 确保上一次“保存脚本”失败留下的标记不会随开关切换再次触发写文件 */
 	document.form.mh_sed_save.value = '0';
@@ -183,10 +193,18 @@ function updateSub(){
 /* 由 Advanced_Mihomo_action.asp 回调 */
 function mihomo_apply_done(ok, msg){
 	hideLoading();
-	if (ok)
+	if (ok){
+		mh_pending_target = '';
 		setTimeout(function(){ location.reload(); }, 200);
-	else
-		alert(msg);
+		return;
+	}
+	/* 失败: 开关回到真实状态, 再提示, 避免界面显示与服务不符 */
+	if (mh_pending_target === 'enable'){
+		mh_enable_state = (mh_enable_state === '1') ? '0' : '1';
+		set_itoggle_value('mh_enable', mh_enable_state);
+	}
+	mh_pending_target = '';
+	alert(msg);
 }
 
 function refresh_state(){
