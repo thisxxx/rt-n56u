@@ -2408,7 +2408,7 @@ easytier_log_hook(int eid, webs_t wp, int argc, char **argv)
 static int
 easytier_action_hook(int eid, webs_t wp, int argc, char **argv)
 {
-	int i, enabled, ok;
+	int i, ok;
 	const char *err = NULL;
 	const char *quick;
 
@@ -2417,22 +2417,31 @@ easytier_action_hook(int eid, webs_t wp, int argc, char **argv)
 		return 0;
 	}
 
-	/* 快速开关: 面板前两个开关实时生效, 前端只提交单个字段, 其他配置不受影响。
-	   autostart 只存开机自启, 不碰服务; enable 存启用状态后走下面 restart/stop */
 	quick = websGetVar(wp, "et_quick", "");
-	if (!strcmp(quick, "autostart")) {
+
+	/* 开机自动启动: 快速表单没有 sid_list, update_variables() 不会写 nvram,
+	   所以这里自己写值并落盘; 只改下次开机的行为, 不动当前服务 */
+	if (quick && !strcmp(quick, "autostart")) {
+		const char *v = websGetVar(wp, "et_autostart", "1");
+		nvram_set("et_autostart", (v && !strcmp(v, "0")) ? "0" : "1");
+		nvram_commit();
 		websWrite(wp, "<script>parent.easytier_apply_done(1, '');</script>\n");
 		return 0;
 	}
 
-	/* 此时 nvram 已由同一页面里的 <% update_variables(); %> 写入 */
-	enabled = nvram_get_int("et_enable");
+	/* 底部「应用设置」只保存配置, 不重启服务 (配置由 update_variables 写入,
+	   action.asp 末尾负责 commit)。要让新配置生效, 让用户点上面的「重启服务」 */
+	if (!quick || strcmp(quick, "restart")) {
+		websWrite(wp, "<script>parent.easytier_apply_done(1, '');</script>\n");
+		return 0;
+	}
 
-	if (enabled && !f_exists(ET_BIN))
+	/* 「重启服务」: EasyTier 不提供手动停止, 这里只做 restart。
+	   要停服务只能关掉 et_autostart, 重启设备后不再拉起 */
+	if (!f_exists(ET_BIN))
 		err = "固件里没有 /usr/bin/easytier-core (编译时没开 CONFIG_FIRMWARE_INCLUDE_EASYTIER)";
-	else if (enabled && !*(nvram_safe_get("et_network_name")))
-		err = "已勾选启用, 但网络名为空: 没有改动 EasyTier";
-	/* 本机 IPv4 允许空: 不指定虚拟网段地址, 仍可入网做中继 / 子网代理 */
+	else if (!*(nvram_safe_get("et_network_name")))
+		err = "网络名为空: EasyTier 起不来, 没有重启";
 	else if (easytier_write_runner() != 0)
 		err = "写 /tmp/easytier/run.sh 失败: /tmp 空间不足?";
 
@@ -2441,20 +2450,16 @@ easytier_action_hook(int eid, webs_t wp, int argc, char **argv)
 		return 0;
 	}
 
-	doSystem("%s %s", ET_CTL, enabled ? "restart" : "stop");
+	doSystem("%s restart", ET_CTL);
 
-	if (enabled) {
-		for (i = 0; i < 15 && easytier_pid() <= 0; i++)
-			usleep(200000);
-		ok = (easytier_pid() > 0);
-	} else {
-		ok = (easytier_pid() <= 0);
-	}
+	for (i = 0; i < 15 && easytier_pid() <= 0; i++)
+		usleep(200000);
+	ok = (easytier_pid() > 0);
 
 	if (ok)
 		websWrite(wp, "<script>parent.easytier_apply_done(1, '');</script>\n");
 	else
-		websWrite(wp, "<script>parent.easytier_apply_done(0, '操作已下发, 但进程状态没有变化, 请看下面的日志');</script>\n");
+		websWrite(wp, "<script>parent.easytier_apply_done(0, '重启已下发, 但进程没起来, 请看下面的日志');</script>\n");
 
 	return 0;
 }
@@ -3019,12 +3024,21 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 		return 0;
 	}
 
-	enabled = nvram_get_int("mh_enable");
-
 	act = nvram_safe_get("mh_action");
 	do_update = (act && !strcmp(act, "update")) ? 1 : 0;
-	/* 新增: 页面顶部的启用/开机自启开关切换走轻量分支, 不联网、不重建配置 */
+	/* 页面顶部的启用/开机自启开关切换走轻量分支, 不联网、不重建配置 */
 	is_toggle = (act && !strcmp(act, "toggle")) ? 1 : 0;
+
+	/* 启用开关不存 nvram, 按进程实际状态判断:
+	   toggle 时用前端传来的目标状态, 其它提交(应用设置/更新订阅)看当前进程 */
+	enabled = (mihomo_pid() > 0) ? 1 : 0;
+	if (is_toggle) {
+		const char *tstate = websGetVar(wp, "mh_toggle_state", "");
+		if (tstate && (!strcmp(tstate, "1") || !strcmp(tstate, "0")))
+			enabled = !strcmp(tstate, "1") ? 1 : 0;
+		else
+			enabled = (mihomo_pid() > 0) ? 0 : 1;	/* 没传目标值时按当前状态取反 */
+	}
 
 	/* textarea 里的后处理脚本: 只有点了“保存脚本”才会带上这个标记 */
 	sed_flag = websGetVar(wp, "mh_sed_save", NULL);
@@ -3051,10 +3065,10 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 		do_update = 1;
 	}
 
-	if (enabled && !f_exists(MH_BIN))
+	if ((enabled || do_update) && !f_exists(MH_BIN))
 		err = "固件里没有 /usr/bin/mihomo (编译时没开 CONFIG_FIRMWARE_INCLUDE_MIHOMO)";
-	else if (enabled && !*(nvram_safe_get("mh_sub_url")) && !f_exists(MH_SUB_FILE))
-		err = "已勾选启用, 但订阅地址为空: 没有改动 mihomo";
+	else if ((enabled || do_update) && !*(nvram_safe_get("mh_sub_url")) && !f_exists(MH_SUB_FILE))
+		err = "订阅地址为空, 也没有已下载的配置: 没有改动 mihomo";
 
 	if (err) {
 		websWrite(wp, "<script>parent.mihomo_apply_done(0, '%s');</script>\n", err);
@@ -3065,7 +3079,8 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 	nvram_set("mh_action", "apply");
 
 	/* 新增: 页面顶部的开关切换, 只做最小动作。
-	 * mh_enable / mh_autostart 的新值已由 update_variables() 写进 nvram;
+	 * mh_autostart 的新值已由 update_variables() 写进 nvram;
+	 * mh_enable 已改绑进程状态, 不再写 nvram, 由前端用 mh_toggle_state 传目标动作;
 	 * 这里用 mh_toggle_target 区分本次切的是哪一个 (未注册进 variables.c,
 	 * 只通过 websGetVar 读取, 不会被误写进 nvram):
 	 *   autostart -> 只影响下次开机, 当前运行的服务不重启/不停, 直接回报成功
@@ -3081,7 +3096,8 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 		}
 	}
 
-	if (!enabled) {
+	/* enabled=0 且不是更新订阅: 关服务。更新订阅不因服务没跑而被拦下 */
+	if (!enabled && !do_update) {
 		doSystem("%s stop", MH_CTL);
 		ok = (mihomo_pid() <= 0);
 		websWrite(wp, "<script>parent.mihomo_apply_done(%d, '%s');</script>\n",

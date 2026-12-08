@@ -35,6 +35,7 @@ function initial(){
 	E('mh_panel_url').innerHTML = panel_url();
 
 	init_itoggle('mh_enable', on_mh_enable_toggle);
+	set_itoggle_value('mh_enable', mihomo_running() ? '1' : '0'); /* 启用绑服务状态, 不读 mh_enable */
 	init_itoggle('mh_autostart', on_mh_autostart_toggle);
 	init_itoggle('mh_fakeip');
 
@@ -64,7 +65,7 @@ function validForm(){
 		alert('当前不是局域网/HTTPS 安全会话，不允许修改 Mihomo');
 		return false;
 	}
-	if (radio_value('mh_enable') == '1'){
+	if (radio_value('mh_enable_ui') == '1'){
 		if (trim_str(document.form.mh_sub_url.value) == ''){
 			alert('已勾选“启用”，但订阅地址为空。\n没有配置 mihomo 起不来。');
 			document.form.mh_sub_url.focus();
@@ -137,13 +138,15 @@ function toggle_submit(target){
 		 * 回调是在 iToggle 改完值之后才触发的, 所以此处 radio 已是新值,
 		 * 取反即为切换前的旧值 —— 不能用页面加载时的 *_prev, 连续切换后会还原错。 */
 		if (target === 'enable')
-			set_itoggle_value('mh_enable', radio_value('mh_enable') === '1' ? '0' : '1');
+			set_itoggle_value('mh_enable', radio_value('mh_enable_ui') === '1' ? '0' : '1');
 		else
 			set_itoggle_value('mh_autostart', radio_value('mh_autostart') === '1' ? '0' : '1');
 		return;
 	}
 	showLoading();
 	document.form.mh_toggle_target.value = target;
+	/* 启用开关不存 nvram: 把点击后的目标状态单独传给后端 */
+	document.form.mh_toggle_state.value = (target === 'enable') ? radio_value('mh_enable_ui') : '';
 	document.form.mh_action.value = 'toggle';
 	/* 确保上一次“保存脚本”失败留下的标记不会随开关切换再次触发写文件 */
 	document.form.mh_sed_save.value = '0';
@@ -237,6 +240,7 @@ function open_panel(){
     <input type="hidden" name="action_script" value="">
     <input type="hidden" name="mh_action" value="apply">
     <input type="hidden" name="mh_toggle_target" value="">
+    <input type="hidden" name="mh_toggle_state" value="">
     <input type="hidden" name="mh_sed_save" value="0">
 
     <div class="container-fluid">
@@ -284,8 +288,8 @@ function open_panel(){
                                                     </div>
                                                 </div>
                                                 <div style="position: absolute; margin-left: -10000px;">
-                                                    <input type="radio" value="1" name="mh_enable" id="mh_enable_1" <% nvram_match_x("", "mh_enable", "1", "checked"); %>><#checkbox_Yes#>
-                                                    <input type="radio" value="0" name="mh_enable" id="mh_enable_0" <% nvram_match_x("", "mh_enable", "0", "checked"); %>><#checkbox_No#>
+                                                    <input type="radio" value="1" name="mh_enable_ui" id="mh_enable_1" <% nvram_match_x("", "mh_enable", "1", "checked"); %>><#checkbox_Yes#>
+                                                    <input type="radio" value="0" name="mh_enable_ui" id="mh_enable_0" <% nvram_match_x("", "mh_enable", "0", "checked"); %>><#checkbox_No#>
                                                 </div>
                                                 <span id="mh_state_hint" style="color: #999; margin-left: 8px;"></span>
                                             </td>

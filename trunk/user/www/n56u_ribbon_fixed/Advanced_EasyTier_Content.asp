@@ -31,7 +31,6 @@ var $j = jQuery.noConflict();
 	show_menu(5, 8, 4);
 	show_footer();
 
-	init_itoggle('et_enable', et_quick_enable);
 	init_itoggle('et_autostart', et_quick_autostart);
 	init_itoggle('et_dhcp');
 	init_itoggle('et_notun');
@@ -41,26 +40,18 @@ var $j = jQuery.noConflict();
 	if (!login_safe())
 		E('btn_apply').disabled = true;
 
-	if (!easytier_running())
-		E('et_state_hint').innerHTML = '（当前没有进程在跑）';
+	E('et_state_hint').innerHTML = easytier_running() ? '当前状态：运行中' : '当前状态：未运行';
 }
 
 
-/* ================= 前两个开关实时生效 ================= */
+/* ================= 顶部控件 ================= */
 
-/* 快速开关: 不整页提交, 只把这一个开关发给 action 页.
-   et_enable 切完立即保存并重启/停止服务; et_autostart 只保存开机自启.
-   action 页回调 easytier_apply_done 后刷新页面, 开关按真实 nvram 状态显示,
-   保存失败时也就自动回滚了. */
-function et_quick_apply(quick, name){
+/* EasyTier 不允许手动停止: 「重启服务」只做 restart, 底部「应用设置」只保存配置.
+   真要停服务, 只能关掉「开机自动启动」, 重启后不再拉起.
+   「开机自动启动」只写 nvram, 不动服务. */
+function et_quick_apply(quick, name, val){
 	if (!login_safe()){
 		alert('当前不是局域网/HTTPS 安全会话，不允许修改 EasyTier');
-		location.reload();
-		return;
-	}
-	if (quick == 'enable' && radio_value(name) == '1' &&
-	    trim_str(document.form.et_network_name.value) == ''){
-		alert('已勾选“启用”，但“网络名”没填。\n不填网络名 EasyTier 起不来。');
 		location.reload();
 		return;
 	}
@@ -69,10 +60,12 @@ function et_quick_apply(quick, name){
 	f.method = 'POST';
 	f.action = '/Advanced_EasyTier_action.asp';
 	f.target = 'hidden_frame';
-	var kv = { 'et_quick': quick, name: radio_value(name),
+	var kv = { 'et_quick': quick,
 	           'action_mode': ' Apply ',
 	           'current_page': 'Advanced_EasyTier_Content.asp',
 	           'next_page': '' };
+	if (name)
+		kv[name] = val;
 	for (var k in kv){
 		var h = document.createElement('input');
 		h.type = 'hidden';
@@ -84,12 +77,24 @@ function et_quick_apply(quick, name){
 	f.submit();
 }
 
-function et_quick_enable(){
-	et_quick_apply('enable', 'et_enable');
+/* 重启服务: 会短暂断开 tun0 和叠加网络, 必须先确认 */
+function et_restart_service(){
+	if (!login_safe()){
+		alert('当前不是局域网/HTTPS 安全会话，不允许修改 EasyTier');
+		return;
+	}
+	if (trim_str(document.form.et_network_name.value) == ''){
+		alert('“网络名”没填，EasyTier 起不来。\n请先填网络名再重启。');
+		document.form.et_network_name.focus();
+		return;
+	}
+	if (!confirm('重启 EasyTier 会断开 tun0 和叠加网络约 2-5 秒，\n期间远端网段访问会中断。确定重启？'))
+		return;
+	et_quick_apply('restart');
 }
 
 function et_quick_autostart(){
-	et_quick_apply('autostart', 'et_autostart');
+	et_quick_apply('autostart', 'et_autostart', radio_value('et_autostart'));
 }
 
 function trim_str(s){
@@ -131,9 +136,9 @@ function validForm(){
 		alert('当前不是局域网/HTTPS 安全会话，不允许修改 EasyTier');
 		return false;
 	}
-	if (radio_value('et_enable') == '1'){
+	if (easytier_running()){
 		if (trim_str(document.form.et_network_name.value) == ''){
-			alert('已勾选“启用”，但“网络名”没填。\n不填网络名 EasyTier 起不来。');
+			alert('EasyTier 正在运行，但“网络名”没填。\n不填网络名重启会失败。');
 			document.form.et_network_name.focus();
 			return false;
 		}
@@ -238,18 +243,11 @@ function refresh_state(){
                                         </tr>
 
                                         <tr>
-                                            <th width="45%">启用 EasyTier</th>
+                                            <th width="45%">EasyTier 服务</th>
                                             <td>
-                                                <div class="main_itoggle">
-                                                    <div id="et_enable_on_of">
-                                                        <input type="checkbox" id="et_enable_fake" <% nvram_match_x("", "et_enable", "1", "value=1 checked"); %><% nvram_match_x("", "et_enable", "0", "value=0"); %>>
-                                                    </div>
-                                                </div>
-                                                <div style="position: absolute; margin-left: -10000px;">
-                                                    <input type="radio" value="1" name="et_enable" id="et_enable_1" <% nvram_match_x("", "et_enable", "1", "checked"); %>><#checkbox_Yes#>
-                                                    <input type="radio" value="0" name="et_enable" id="et_enable_0" <% nvram_match_x("", "et_enable", "0", "checked"); %>><#checkbox_No#>
-                                                </div>
+                                                <button class="btn btn-warning" type="button" onclick="et_restart_service();">重启服务</button>
                                                 <span id="et_state_hint" style="color: #999; margin-left: 8px;"></span>
+                                                <div style="color: #999; margin-top: 4px;">不提供手动停止：要停请关闭下面的「开机自动启动」，重启设备后不再拉起。</div>
                                             </td>
                                         </tr>
 
@@ -453,6 +451,8 @@ function refresh_state(){
                                             <td style="border: 0 none;">
                                                 <center>
                                                     <input type="button" id="btn_apply" class="btn btn-primary" style="width: 219px" onclick="applyRule();" value="<#CTL_apply#>"/>
+                                                
+                                                    <div style="color: #999; margin-top: 6px;">只保存配置，不重启服务；要让新配置生效，请点上方「重启服务」。</div>
                                                 </center>
                                             </td>
                                         </tr>
