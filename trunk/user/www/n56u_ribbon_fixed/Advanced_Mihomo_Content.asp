@@ -32,6 +32,9 @@ var $j = jQuery.noConflict();
  * 之前点「开」实际传上去的是 0, 后端一直执行 stop。这里以变量为准。 */
 var mh_enable_state = '0';
 var mh_pending_target = '';
+/* fake-ip 与 enable 同理: itoggle 只改 radio 的 attribute, checked 属性可能是旧值,
+ * 目标状态由 JS 自己维护, 初值取页面加载时服务端按 nvram 渲染的值。 */
+var mh_fakeip_state = '0';
 
 function initial(){
 	show_banner(1);
@@ -45,7 +48,8 @@ function initial(){
 	mh_enable_state = mihomo_running() ? '1' : '0'; /* 启用绑服务状态, 不读 mh_enable */
 	set_itoggle_value('mh_enable', mh_enable_state);
 	init_itoggle('mh_autostart', on_mh_autostart_toggle);
-	init_itoggle('mh_fakeip');
+	init_itoggle('mh_fakeip', on_mh_fakeip_toggle);
+	mh_fakeip_state = radio_value('mh_fakeip');
 
 	if (!login_safe())
 		E('btn_apply').disabled = true;
@@ -126,6 +130,11 @@ function on_mh_autostart_toggle(){
 	toggle_submit('autostart');
 }
 
+function on_mh_fakeip_toggle(){
+	mh_fakeip_state = (mh_fakeip_state === '1') ? '0' : '1';
+	toggle_submit('fakeip');
+}
+
 /* 与 itoggle.js 保持一致地把 radio / fake checkbox / 滑块视觉还原到 v ('1'/'0') */
 function set_itoggle_value(id, v){
 	if (v === '1'){
@@ -148,6 +157,10 @@ function toggle_submit(target){
 			mh_enable_state = (mh_enable_state === '1') ? '0' : '1';
 			set_itoggle_value('mh_enable', mh_enable_state);
 		}
+		else if (target === 'fakeip'){
+			mh_fakeip_state = (mh_fakeip_state === '1') ? '0' : '1';
+			set_itoggle_value('mh_fakeip', mh_fakeip_state);
+		}
 		else
 			set_itoggle_value('mh_autostart', radio_value('mh_autostart') === '1' ? '0' : '1');
 		return;
@@ -156,7 +169,7 @@ function toggle_submit(target){
 	mh_pending_target = target;
 	document.form.mh_toggle_target.value = target;
 	/* 启用开关不存 nvram: 把点击后的目标状态单独传给后端 */
-	document.form.mh_toggle_state.value = (target === 'enable') ? mh_enable_state : '';
+	document.form.mh_toggle_state.value = (target === 'enable') ? mh_enable_state : (target === 'fakeip') ? mh_fakeip_state : '';
 	document.form.mh_action.value = 'toggle';
 	/* 确保上一次“保存脚本”失败留下的标记不会随开关切换再次触发写文件 */
 	document.form.mh_sed_save.value = '0';
@@ -202,6 +215,10 @@ function mihomo_apply_done(ok, msg){
 	if (mh_pending_target === 'enable'){
 		mh_enable_state = (mh_enable_state === '1') ? '0' : '1';
 		set_itoggle_value('mh_enable', mh_enable_state);
+	}
+	if (mh_pending_target === 'fakeip'){
+		mh_fakeip_state = (mh_fakeip_state === '1') ? '0' : '1';
+		set_itoggle_value('mh_fakeip', mh_fakeip_state);
 	}
 	mh_pending_target = '';
 	alert(msg);
@@ -341,7 +358,7 @@ function open_panel(){
                                                     <input type="radio" value="1" name="mh_fakeip" id="mh_fakeip_1" <% nvram_match_x("", "mh_fakeip", "1", "checked"); %>><#checkbox_Yes#>
                                                     <input type="radio" value="0" name="mh_fakeip" id="mh_fakeip_0" <% nvram_match_x("", "mh_fakeip", "0", "checked"); %>><#checkbox_No#>
                                                 </div>
-                                                <span style="color: #999; margin-left: 8px;">开=客户端解析到 198.18.x.x 假 IP, 域名规则匹配最准; 切换会重建配置并重启 (点“更新订阅”或“应用”生效)</span>
+                                                <span style="color: #999; margin-left: 8px;">开=客户端解析到 198.18.x.x 假 IP, 域名规则匹配最准; 切换开关即本地重建配置并热加载生效, 无需再点应用/更新订阅</span>
                                             </td>
                                         </tr>
 

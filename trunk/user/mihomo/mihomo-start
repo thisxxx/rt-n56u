@@ -97,8 +97,8 @@ log() {
 }
 
 # DNS 模式: fake-ip 开关 (nvram mh_fakeip, 1=fake-ip / 缺省 redir-host)
-# 注意: 切模式必须重建配置 (restart 沿用旧 CFG)。本地有 CFG 时基于它原地重建,
-#       没 CFG 才走 update 拉订阅。
+# 注意: 切模式必须重建配置 (restart 沿用旧 CFG)。只有"本地真订阅配置"才原地重建;
+#       没拉过订阅 / 只有兜底配置则走 update 拉真订阅, 判据见 fakeip 分支。
 dns_mode() {
 	[ "$(nvram get mh_fakeip 2>/dev/null)" = "1" ] && echo "fake-ip" || echo "redir-host"
 }
@@ -879,9 +879,12 @@ apply_config_live() {
 	# mihomo 官方要求 PUT /configs 必须带 ?force=true, 否则同一路径的配置
 	# 可能不重载(或返回 400); 只有 HTTP 204 才算真正热加载成功。
 	# 这里不能用 -f: 非 2xx 时 curl 直接报错返回, 就拿不到状态码区分了。
+	# 超时从 10 放宽到 20: 大配置(12万字节+geodata)实测热加载要 12.9 秒,
+	# 10 秒会误判失败、白白降级完整重启(断网十几秒); 20 秒留足余量,
+	# API 真不通时也只是多等 10 秒才降级。
 	API_CODE=""
 	if [ -n "$CURLBIN" ]; then
-		API_CODE=$("$CURLBIN" -sS --max-time 10 -X PUT \
+		API_CODE=$("$CURLBIN" -sS --max-time 20 -X PUT \
 			-H 'Content-Type: application/json' -d "{\"path\":\"$CFG\"}" \
 			-o /dev/null -w '%{http_code}' \
 			"http://127.0.0.1:9090/configs?force=true" 2>/dev/null)
@@ -905,8 +908,8 @@ apply_config_live() {
 # 通过 apply_dns_mode 改写: 有 enhanced-mode 就改值, 缺失就按 dns 段缩进补上,
 # fake-ip 模式还会补 fake-ip-range (块格式 / 单行 flow / 无 dns 段都能命中)。
 # 校验通过才 mv 覆盖 CFG; 校验失败原配置与进程都不动。
-# 注意: 不写 MODE_STAT —— 兜底配置重建后仍是兜底, 交给 apply_config_live 按
-#       原 OLD_MODE 决定热加载还是完整重启。
+# 注意: 只由 fakeip 分支在"本地是真订阅(normal)"时调用; 兜底/空配置走 run_update,
+#       不会进这里。不写 MODE_STAT, 仍是 normal。
 # ---------------------------------------------------------------------------
 rebuild_dns_local() {
 	[ -f "$CFG" ] || { log "本地配置不存在, 无法重建: $CFG"; return 1; }
@@ -1001,7 +1004,8 @@ case "$1" in
 	fakeip)
 		# fake-ip 开关: on/off 写 nvram mh_fakeip 并立刻重建配置生效。
 		# 不能只 restart: do_start 看到 /tmp 有旧 CFG 会直接沿用, 模式不会变。
-		# 本地有 CFG -> 基于它原地重建 (不联网); 没 CFG -> 才走 run_update 拉订阅。
+		# 判据与 do_start 一致: 只有"配置非空且来源是 normal(真订阅)"才本地重建(不联网);
+		# 配置为空 / 没拉过订阅 / 只有兜底配置 -> 走 run_update 拉真订阅, 不在兜底上原地改。
 		# 任一路径失败时配置和进程都原样保留, 开关下次再切。
 		case "$2" in
 			on|off)
@@ -1011,7 +1015,9 @@ case "$1" in
 				nvram set mh_fakeip=$([ "$2" = on ] && echo 1 || echo 0)
 				nvram commit >/dev/null 2>&1
 				log "fake-ip 已$([ "$2" = on ] && echo 开启 || echo 关闭), 重建配置中..."
-				if [ -f "$CFG" ]; then
+				# 兜底配置(write_fallback_cfg 写进同一个 $CFG)上原地改没有意义,
+				# 且它的 dns 段已经是当前模式, 改了也不会拉到真订阅。只有真订阅才本地重建。
+				if [ -s "$CFG" ] && [ "$OLD_MODE" = "normal" ]; then
 					# 与 update 共用同一把锁, 避免和定时 update / 面板 update 并发写 CFG_NEW
 					if ! update_lock_acquire; then
 						log "重建配置失败: 已有 update 正在进行, 本次跳过"

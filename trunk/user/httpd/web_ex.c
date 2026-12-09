@@ -3017,6 +3017,7 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 	const char *sed_flag;
 	const char *err = NULL;
 	const char *act;
+	const char *toggle_target;
 	char st[32];
 
 	if (!get_login_safe()) {
@@ -3025,14 +3026,17 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 	}
 
 	act = nvram_safe_get("mh_action");
+	toggle_target = websGetVar(wp, "mh_toggle_target", "");
 	do_update = (act && !strcmp(act, "update")) ? 1 : 0;
 	/* 页面顶部的启用/开机自启开关切换走轻量分支, 不联网、不重建配置 */
 	is_toggle = (act && !strcmp(act, "toggle")) ? 1 : 0;
 
 	/* 启用开关不存 nvram, 按进程实际状态判断:
-	   toggle 时用前端传来的目标状态, 其它提交(应用设置/更新订阅)看当前进程 */
+	   toggle 时用前端传来的目标状态, 其它提交(应用设置/更新订阅)看当前进程。
+	   mh_toggle_state 现在 fakeip 也会带 1/0, 只有 enable 目标才用它当启用状态,
+	   否则 fakeip/autostart 切"开"会被误判成要启动服务, 触发下面的 err 检查。 */
 	enabled = (mihomo_pid() > 0) ? 1 : 0;
-	if (is_toggle) {
+	if (is_toggle && toggle_target && !strcmp(toggle_target, "enable")) {
 		const char *tstate = websGetVar(wp, "mh_toggle_state", "");
 		if (tstate && (!strcmp(tstate, "1") || !strcmp(tstate, "0")))
 			enabled = !strcmp(tstate, "1") ? 1 : 0;
@@ -3088,9 +3092,21 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 	 *                两条都复用现有逻辑, 且 do_update 为 0, 不会重新拉订阅,
 	 *                也不会因为保存标记去覆盖用户的脚本配置 */
 	if (is_toggle) {
-		const char *toggle_target = websGetVar(wp, "mh_toggle_target", "");
-
 		if (toggle_target && !strcmp(toggle_target, "autostart")) {
+			websWrite(wp, "<script>parent.mihomo_apply_done(1, '');</script>\n");
+			return 0;
+		}
+		if (toggle_target && !strcmp(toggle_target, "fakeip")) {
+			const char *want = websGetVar(wp, "mh_toggle_state", "");
+			/* 目标状态缺失时用 nvram 现值作兜底: 同一页面 update_variables() 已先于
+			 * 本 hook 把 POST 里的 mh_fakeip 写进 nvram, 这里取反反而会切错方向 */
+			if (!want || !*want)
+				want = (nvram_get_int("mh_fakeip") == 1) ? "on" : "off";
+			/* 本地有真订阅时重建配置+热加载(不联网); 仅兜底/空配置会为拉订阅而联网。
+			 * 与 update 路径一致加 & 后台执行: 该命令可能耗时十几秒(热加载超时会
+			 * 降级完整重启), 同步执行会卡住单线程 httpd。命令内部写 nvram 并 commit。 */
+			doSystem("%s fakeip %s >/dev/null 2>&1 &", MH_CTL,
+				(!strcmp(want, "on") || !strcmp(want, "1")) ? "on" : "off");
 			websWrite(wp, "<script>parent.mihomo_apply_done(1, '');</script>\n");
 			return 0;
 		}
