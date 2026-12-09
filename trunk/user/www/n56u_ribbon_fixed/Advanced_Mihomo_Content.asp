@@ -35,6 +35,10 @@ var mh_pending_target = '';
 /* fake-ip 与 enable 同理: itoggle 只改 radio 的 attribute, checked 属性可能是旧值,
  * 目标状态由 JS 自己维护, 初值取页面加载时服务端按 nvram 渲染的值。 */
 var mh_fakeip_state = '0';
+/* 开关提交到回调之间置灰: 带锁的 fakeip 切换是同步的(十几秒), 期间不能连点,
+ * 否则后一次请求会和前一次抢 .update.lock, 抢不到的那次虽然会失败回报,
+ * 但用户会看到开关乱跳。这里用一个 JS 锁把所有开关一起挡到回调回来。 */
+var mh_toggle_busy = false;
 
 function initial(){
 	show_banner(1);
@@ -122,15 +126,18 @@ function applyRule(){
  * 两个开关都立刻提交, 用 mh_toggle_target 告诉后端本次切的是哪一个,
  * 后端据此只做最小动作 (不弹 confirm, 开关切换是轻量操作)。 */
 function on_mh_enable_toggle(){
+	if (mh_toggle_busy) return;
 	mh_enable_state = (mh_enable_state === '1') ? '0' : '1';
 	toggle_submit('enable');
 }
 
 function on_mh_autostart_toggle(){
+	if (mh_toggle_busy) return;
 	toggle_submit('autostart');
 }
 
 function on_mh_fakeip_toggle(){
+	if (mh_toggle_busy) return;
 	mh_fakeip_state = (mh_fakeip_state === '1') ? '0' : '1';
 	toggle_submit('fakeip');
 }
@@ -163,8 +170,10 @@ function toggle_submit(target){
 		}
 		else
 			set_itoggle_value('mh_autostart', radio_value('mh_autostart') === '1' ? '0' : '1');
+		mh_toggle_busy = false;
 		return;
 	}
+	mh_toggle_busy = true;
 	showLoading();
 	mh_pending_target = target;
 	document.form.mh_toggle_target.value = target;
@@ -207,10 +216,13 @@ function updateSub(){
 function mihomo_apply_done(ok, msg){
 	hideLoading();
 	if (ok){
+		/* 保持 busy 到 reload, 别让这 200ms 窗口里再点一次 (reload 会重建页面,
+		 * 锁随之归零); 否则会重复提交同向切换, 又撞一次锁。 */
 		mh_pending_target = '';
 		setTimeout(function(){ location.reload(); }, 200);
 		return;
 	}
+	mh_toggle_busy = false;
 	/* 失败: 开关回到真实状态, 再提示, 避免界面显示与服务不符 */
 	if (mh_pending_target === 'enable'){
 		mh_enable_state = (mh_enable_state === '1') ? '0' : '1';

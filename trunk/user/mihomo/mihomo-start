@@ -100,6 +100,10 @@ log() {
 # 注意: 切模式必须重建配置 (restart 沿用旧 CFG)。只有"本地真订阅配置"才原地重建;
 #       没拉过订阅 / 只有兜底配置则走 update 拉真订阅, 判据见 fakeip 分支。
 dns_mode() {
+	# fakeip 开关切换期间用脚本内临时值覆盖, 直到确认成功后才写 nvram mh_fakeip。
+	# 这样失败路径全程不改 nvram(面板不会先于结果变成目标值), 而下游重建/拉订阅
+	# 仍拿到本次目标模式。override 只在本进程有效, 进程退出自动消失。
+	[ -n "$MH_DNS_MODE_OVERRIDE" ] && { echo "$MH_DNS_MODE_OVERRIDE"; return 0; }
 	[ "$(nvram get mh_fakeip 2>/dev/null)" = "1" ] && echo "fake-ip" || echo "redir-host"
 }
 
@@ -1012,39 +1016,53 @@ case "$1" in
 				# 先记下原始状态: 重建后热加载/重启, 还是保持关闭都据此决定
 				WAS_RUNNING=$(pidof mihomo 2>/dev/null)
 				OLD_MODE=$(cat "$MODE_STAT" 2>/dev/null)
-				nvram set mh_fakeip=$([ "$2" = on ] && echo 1 || echo 0)
-				nvram commit >/dev/null 2>&1
+				# 目标模式先放在脚本内临时值里, 让重建/拉订阅用新模式; 此时不写 nvram。
+				# 只有整条链路成功后才写 nvram mh_fakeip —— 失败时面板开关和配置都不动,
+				# 不会出现"面板显示已切、配置还是旧模式"的脱节。
+				MH_DNS_MODE_OVERRIDE=$([ "$2" = on ] && echo "fake-ip" || echo "redir-host")
+				export MH_DNS_MODE_OVERRIDE
 				log "fake-ip 已$([ "$2" = on ] && echo 开启 || echo 关闭), 重建配置中..."
 				# 兜底配置(write_fallback_cfg 写进同一个 $CFG)上原地改没有意义,
 				# 且它的 dns 段已经是当前模式, 改了也不会拉到真订阅。只有真订阅才本地重建。
 				if [ -s "$CFG" ] && [ "$OLD_MODE" = "normal" ]; then
 					# 与 update 共用同一把锁, 避免和定时 update / 面板 update 并发写 CFG_NEW
-					if ! update_lock_acquire; then
-						log "重建配置失败: 已有 update 正在进行, 本次跳过"
+					# 用 quiet 抢锁: fakeip 抢不到锁不该写 FETCH_STAT=fail 去误导
+					# "更新订阅"按钮那边的进度轮询 (FETCH_STAT 只服务于 update)。
+					if ! update_lock_acquire 1; then
+						log "重建配置失败: 已有 update 正在进行, 本次跳过, 开关未改动"
 						exit 1
 					fi
 					if rebuild_dns_local && apply_config_live "$OLD_MODE" "$WAS_RUNNING"; then
 						_update_lock_release
 					else
 						_update_lock_release
-						log "重建配置失败, 未生效, 进程保持原样"
+						log "重建配置失败, 未生效, 开关和进程保持原样"
 						exit 1
 					fi
 				else
 					if ! run_update; then
-						log "重建配置失败 (拉取订阅失败?), 未生效, 进程保持原样"
+						log "重建配置失败 (拉取订阅失败?), 未生效, 开关和进程保持原样"
 						exit 1
 					fi
 				fi
+				# 到这里配置已落位. 以配置里的真实 enhanced-mode 为准写面板开关,
+				# 不让日志读 nvram 自说自话; 目标没落地就不写 nvram。
+				NEW_MODE=$(grep -o "enhanced-mode: [a-z-]*" "$CFG" 2>/dev/null | head -1 | awk '{print $2}')
+				if [ "$NEW_MODE" != "$MH_DNS_MODE_OVERRIDE" ]; then
+					log "重建后模式不符 (配置=$NEW_MODE, 目标=$MH_DNS_MODE_OVERRIDE), 开关未改动"
+					exit 1
+				fi
+				nvram set mh_fakeip=$([ "$2" = on ] && echo 1 || echo 0)
+				nvram commit >/dev/null 2>&1
 				if pidof mihomo >/dev/null 2>&1; then
 					# 切模式后客户端可能缓存另一模式的解析结果 (假 IP/真 IP),
 					# 清掉路由器侧缓存; 手机电脑建议重连一次 WiFi 或清 DNS 缓存
 					killall -HUP dnsmasq 2>/dev/null
-					log "已生效, 当前 DNS 模式: $(dns_mode)"
+					log "已生效, 当前 DNS 模式: $NEW_MODE"
 				else
 					# mihomo 原本没跑时只落配置、保持关闭, 模式切换要下次启动才生效,
 					# 别 HUP dnsmasq 也别报"已生效"误导
-					log "配置已写入, 下次启动 mihomo 后生效 (目标 DNS 模式: $(dns_mode))"
+					log "配置已写入, 下次启动 mihomo 后生效 (目标 DNS 模式: $NEW_MODE)"
 				fi
 				;;
 			status)

@@ -978,7 +978,9 @@
 			{"mh_enable", "", NULL, EVM_BLOCK_UNSAFE},
 			{"mh_autostart", "", NULL, EVM_BLOCK_UNSAFE},
 			{"mh_sub_url", "", NULL, EVM_BLOCK_UNSAFE},
-			{"mh_fakeip", "", NULL, EVM_BLOCK_UNSAFE},
+			/* mh_fakeip 不在这里注册: 面板开关切换时不能让 update_variables()
+			   先于结果把目标值写进 nvram。改由 mihomo-start fakeip 在确认成功后
+			   独占写入, 失败时开关和配置都不动, 避免"面板已切、配置没变"。 */
 			{"mh_action", "", NULL, EVM_BLOCK_UNSAFE},
 			{0,0,0,0}
 		};

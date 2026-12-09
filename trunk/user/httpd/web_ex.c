@@ -3097,17 +3097,23 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 			return 0;
 		}
 		if (toggle_target && !strcmp(toggle_target, "fakeip")) {
+			int fakeip_rc;
 			const char *want = websGetVar(wp, "mh_toggle_state", "");
-			/* 目标状态缺失时用 nvram 现值作兜底: 同一页面 update_variables() 已先于
-			 * 本 hook 把 POST 里的 mh_fakeip 写进 nvram, 这里取反反而会切错方向 */
+			/* 目标状态缺失时用 nvram 现值作兜底: mh_fakeip 不再由 update_variables()
+			   写, 这里读到的就是上一次成功落地的真实值, 取反即本次要切的方向。 */
 			if (!want || !*want)
-				want = (nvram_get_int("mh_fakeip") == 1) ? "on" : "off";
+				want = (nvram_get_int("mh_fakeip") == 1) ? "off" : "on";
 			/* 本地有真订阅时重建配置+热加载(不联网); 仅兜底/空配置会为拉订阅而联网。
-			 * 与 update 路径一致加 & 后台执行: 该命令可能耗时十几秒(热加载超时会
-			 * 降级完整重启), 同步执行会卡住单线程 httpd。命令内部写 nvram 并 commit。 */
-			doSystem("%s fakeip %s >/dev/null 2>&1 &", MH_CTL,
+			 * 带锁操作必须同步: 命令内部抢 .update.lock, 同步执行让连点在 httpd 里
+			 * 天然串行, 后一次拿不到锁就失败回报, 不会像异步那样两次后台进程撞锁、
+			 * 又抢在结果前回报成功。代价是该请求会等十几秒(热加载/可能完整重启),
+			 * 期间前端开关置灰, 用户明确要求"带锁就同步, 异步易错"。
+			 * 脚本只在确认配置落地后才写 nvram, 失败时开关和配置都不动。 */
+			fakeip_rc = doSystem("%s fakeip %s >/dev/null 2>&1", MH_CTL,
 				(!strcmp(want, "on") || !strcmp(want, "1")) ? "on" : "off");
-			websWrite(wp, "<script>parent.mihomo_apply_done(1, '');</script>\n");
+			websWrite(wp, "<script>parent.mihomo_apply_done(%d, '%s');</script>\n",
+				fakeip_rc == 0 ? 1 : 0,
+				fakeip_rc == 0 ? "" : "切换失败: 抢占更新锁失败或配置校验没过, 开关未改动, 详情看下面的日志");
 			return 0;
 		}
 	}
