@@ -106,6 +106,62 @@ dns_mode() {
 # fake-ip 模式下不让这些域名拿到假 IP (内网发现/NTP/IOT 会对假 IP 敏感)
 # 用于订阅完全没有 dns 段时的 flow 配置插入
 FAKEIP_FILTER="*.lan', '*.local', '+.local', 'time.windows.com', 'time.apple.com', 'time.gstatic.com', '+.pool.ntp.org', '+.ntp.org', '+.market.xiaomi.com"
+
+# ---------------------------------------------------------------------------
+# 把配置文件的 DNS 模式改写为 $2 (fake-ip / redir-host)。
+# 订阅自带的 dns 段经常没有 enhanced-mode 行, 原逻辑只做行内替换 -> 开关失效。
+# 这里保证: 有该行就改值, 没有就按 dns 段同缩进插入; 同时补 fake-ip-range。
+# 用法: apply_dns_mode <file> <mode>
+# ---------------------------------------------------------------------------
+apply_dns_mode() {
+	_f="$1"
+	_mode="$2"
+
+	if ! grep -q "^dns:" "$_f"; then
+		# 完全没有 dns 段: 顶部补一条 flow 配置 (fake-ip-filter 在 redir-host 下被忽略)
+		sed -i "1i dns: { enable: true, listen: 0.0.0.0:$DNS_PORT, enhanced-mode: $_mode, fake-ip-range: 198.18.0.1/16, fake-ip-filter: ['$FAKEIP_FILTER'] }" "$_f"
+		return 0
+	fi
+
+	if grep -q "^dns:.*{" "$_f"; then
+		# 单行 flow 格式 dns: { ... }
+		if grep -q "enhanced-mode:" "$_f"; then
+			sed -i "s/enhanced-mode:[ \t]*[a-zA-Z-]*/enhanced-mode: $_mode/" "$_f"
+		else
+			sed -i "s/^dns:[ \t]*{/dns: { enhanced-mode: $_mode, fake-ip-range: 198.18.0.1\/16,/" "$_f"
+		fi
+		# 关掉时把 fake-ip-range 一起摘掉 (redir-host 下无意义, 留着容易导致误判)
+		if [ "$_mode" != "fake-ip" ]; then
+			sed -i "s/, fake-ip-range: [^,}]*//" "$_f"
+		fi
+		return 0
+	fi
+
+	# 块格式 dns:
+	# 取 dns 段第一个非空非注释行的缩进作为子项缩进 (YAML 不允许 tab)。
+	# 插入一律用 awk 逐行重写, 不用 sed 的 \n 替换串 —— 后者在部分 sh/sed 组合下
+	# 会把 "\n" 写坏成字面 "/n", 或缩进丢失导致配置错位。
+	_ind=$(awk '/^dns:/{f=1;next} f && /^ *#/ {next} f && NF {sub(/[^ ].*/,""); print; exit}' "$_f")
+	[ -n "$_ind" ] || _ind="  "
+
+	if grep -q "^[[:space:]]*enhanced-mode:" "$_f"; then
+		sed -i "s/^\([ \t]*\)enhanced-mode:[ \t]*[a-zA-Z-]*/\1enhanced-mode: $_mode/" "$_f"
+	else
+		awk -v line="${_ind}enhanced-mode: $_mode" \
+			'!done && /^dns:/ { print; print line; done=1; next } { print }' \
+			"$_f" > "$_f.tmp" && mv -f "$_f.tmp" "$_f"
+	fi
+	if [ "$_mode" = "fake-ip" ] && ! grep -q "^[[:space:]]*fake-ip-range:" "$_f"; then
+		awk -v line="${_ind}fake-ip-range: 198.18.0.1/16" \
+			'!done && /^dns:/ { print; print line; done=1; next } { print }' \
+			"$_f" > "$_f.tmp" && mv -f "$_f.tmp" "$_f"
+	elif [ "$_mode" != "fake-ip" ] && grep -q "^[[:space:]]*fake-ip-range:" "$_f"; then
+		# 关掉时把 fake-ip-range 一起摘掉, 配置彻底回到 redir-host 形态
+		awk '!/^[[:space:]]*fake-ip-range:/' "$_f" > "$_f.tmp" && mv -f "$_f.tmp" "$_f"
+	fi
+	return 0
+}
+
 # ============ dnsmasq -> mihomo DNS 同步 ============
 # dnsmasq 是唯一配置来源: hosts 固定域名 IP, address= 做后缀映射,
 # server= 指定上游 DNS。mihomo 开启时读取同一批内容, 关闭时仍由 dnsmasq 处理。
@@ -493,14 +549,9 @@ do_fetch() {
 	grep -q "^redir-port:"  "$CFG_NEW" || sed -i "1i redir-port: $PROXY_PORT"  "$CFG_NEW"
 	grep -q "^tproxy-port:" "$CFG_NEW" || sed -i "1i tproxy-port: $TPROXY_PORT" "$CFG_NEW"
 	# DNS: mihomo 监听 8053, 供 dnsmasq 转发 / DNS 劫持指向; 模式由 mh_fakeip 开关决定
+	# apply_dns_mode 保证订阅 dns 段没有 enhanced-mode 时也会插入, 开关才真正生效
 	DNS_MODE=$(dns_mode)
-	if grep -q "^dns:" "$CFG_NEW"; then
-		# 订阅自带 dns 段 (块格式): 行内替换 enhanced-mode, fake-ip 时补 filter
-		sed -i "s/enhanced-mode:[ \t]*[a-zA-Z-]*/enhanced-mode: $DNS_MODE/" "$CFG_NEW"
-	else
-		# 订阅没有 dns 段: 顶部插入单行 flow 配置 (fake-ip-filter 在 redir-host 下被忽略, 无害)
-		sed -i "1i dns: { enable: true, listen: 0.0.0.0:$DNS_PORT, enhanced-mode: $DNS_MODE, fake-ip-range: 198.18.0.1/16, fake-ip-filter: ['$FAKEIP_FILTER'] }" "$CFG_NEW"
-	fi
+	apply_dns_mode "$CFG_NEW" "$DNS_MODE"
 	# geo 自动更新会定期拉全量库(8+4 MiB), 128MB 机器扛不住, 统一关掉
 	grep -q "^geo-auto-update:" "$CFG_NEW" || sed -i "1i geo-auto-update: false" "$CFG_NEW"
 
@@ -851,7 +902,8 @@ apply_config_live() {
 
 # ---------------------------------------------------------------------------
 # fakeip 开关专用: 基于本地已有 CFG 重建 DNS 模式, 全程不联网。
-# 只改 enhanced-mode (块格式 / 顶部单行 flow 格式都能命中), 并重新合并 dnsmasq 记录。
+# 通过 apply_dns_mode 改写: 有 enhanced-mode 就改值, 缺失就按 dns 段缩进补上,
+# fake-ip 模式还会补 fake-ip-range (块格式 / 单行 flow / 无 dns 段都能命中)。
 # 校验通过才 mv 覆盖 CFG; 校验失败原配置与进程都不动。
 # 注意: 不写 MODE_STAT —— 兜底配置重建后仍是兜底, 交给 apply_config_live 按
 #       原 OLD_MODE 决定热加载还是完整重启。
@@ -862,7 +914,7 @@ rebuild_dns_local() {
 	# mihomo -t 解析到 GEOIP/GEOSITE 规则时也会找 geo 数据; 补种只从固件本地拷, 不联网
 	geo_seed
 	cp -f "$CFG" "$CFG_NEW" || { log "复制本地配置失败: $CFG_NEW"; return 1; }
-	sed -i "s/enhanced-mode:[ \t]*[a-zA-Z-]*/enhanced-mode: $DNS_MODE/" "$CFG_NEW"
+	apply_dns_mode "$CFG_NEW" "$DNS_MODE"
 	sync_dnsmasq_config "$CFG_NEW" || true
 	# 校验 (失败则保留旧配置, 不影响当前运行)
 	if ! "$MIHOMO_BIN" -t -d "$RUNDIR" -f "$CFG_NEW" >"$RUNDIR/test.log" 2>&1; then
