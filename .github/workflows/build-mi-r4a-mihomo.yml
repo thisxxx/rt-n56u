@@ -13,6 +13,12 @@ name: Build MI-R4A (mihomo)
 
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        description: "mihomo 变体: full=现役二进制原样 / lite=现场按精简 tag 交叉编译(with_low_memory)"
+        type: choice
+        options: [full, lite]
+        default: full
   push:
     tags:
       - 'v*'
@@ -25,8 +31,13 @@ env:
   toolchain_url: https://github.com/hanwckf/padavan-toolchain/releases/download/v1.1
   # 14.50 MiB 分区上限（firmware 分区实测 15,204,352 B）
   MAX_TRX_SIZE: 15204352
-  # 未压缩 mihomo 的精确字节数
+  # 未压缩 mihomo 的精确字节数 (full 变体默认值; lite 变体由准备步骤按实际编译结果覆盖)
   MIHOMO_SIZE: 30802086
+  # lite 变体的 mihomo 版本与精简 tag
+  # 注意: 保留 fake-tcp (Hysteria2 faketcp 传输), 因此不带 no_fake_tcp;
+  #       with_low_memory 把每连接 relay buffer 20K->16K / UDP 16K->8K, 是低内存设备的官方优化。
+  MIHOMO_REF: v1.18.10
+  MIHOMO_TAGS: no_tailscale,no_zerotier,no_easytier,with_low_memory
   # easytier: 与 K2P 保持一致, CI 内现拉 lite v0.2.9 (含 dhcp-ipv4 feature)
   # 大小由准备步骤按实际解包结果动态写入 GITHUB_ENV, 不再手工维护
   EASYTIER_SIZE: 0
@@ -93,6 +104,12 @@ jobs:
             sudo ln -sf /usr/share/terminfo/x /etc/terminfo/x || true
           fi
 
+      - name: 安装 Go (仅 lite 变体需要)
+        if: inputs.variant == 'lite'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
       - name: 准备 easytier 二进制（CI 内拉 v0.2.9 lite）
         run: |
           set -euo pipefail
@@ -124,6 +141,30 @@ jobs:
           # dhcp-ipv4 feature 自检: 二进制里应存在相关字符串
           strings "$T/user/easytier/easytier-core" 2>/dev/null | grep -qi 'dhcp' \
             && echo "dhcp 相关符号存在" || echo "::warning::未见 dhcp 字符串, 请确认 0.2.9 包是否正确"
+
+      - name: 准备 mihomo 二进制（lite 变体现场交叉编译）
+        run: |
+          set -euo pipefail
+          T=/opt/rt-n56u/trunk
+          VARIANT="${{ inputs.variant || 'full' }}"
+          if [ "$VARIANT" = "lite" ]; then
+            echo "编译精简 mihomo: ref=$MIHOMO_REF tags=$MIHOMO_TAGS"
+            rm -rf /tmp/mihomo-src
+            git clone --depth 1 -b "$MIHOMO_REF" https://github.com/MetaCubeX/mihomo.git /tmp/mihomo-src
+            # MIPS32 小端软浮点、CGO 关闭、全静态: 与 R4A 现役 full 二进制同一 ABI,
+            # -s -w -buildid= 去符号调试信息; with_low_memory 降低每连接 relay buffer。
+            ( cd /tmp/mihomo-src && \
+              CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat \
+              go build -trimpath -ldflags "-s -w -buildid=" -tags "$MIHOMO_TAGS" -o /tmp/mihomo-lite . )
+            install -m 0755 /tmp/mihomo-lite "$T/user/mihomo/mihomo"
+            echo "已用精简 tag 编译 mihomo 覆盖仓库二进制"
+          else
+            echo "full 变体: 沿用仓库内现役 mihomo 二进制 (不重编)"
+          fi
+          MHSZ=$(stat -c%s "$T/user/mihomo/mihomo")
+          # 覆盖默认值 30802086: 后续编译前校验 / romfs / squashfs 校验都用真实大小
+          echo "MIHOMO_SIZE=$MHSZ" >> "$GITHUB_ENV"
+          echo "mihomo: $MHSZ 字节 ($(awk "BEGIN{printf \"%.3f\", $MHSZ/1048576}") MiB)  variant=$VARIANT"
 
       - name: 准备 geo 数据（精简版）与 squashfs 块大小
         run: |
@@ -326,16 +367,25 @@ jobs:
             echo "| 剩余余量 | $MARGIN | $(awk "BEGIN{printf \"%.2f\", $MARGIN/1048576}") |"
           } | tee size-report.md
 
-          cp -f "$TRX" /opt/images/MI-R4A.trx
+          # 产物命名: full 沿用 MI-R4A.trx (兼容历史), lite 用 MI-R4A-lite.trx
+          VARIANT="${{ inputs.variant || 'full' }}"
+          if [ "$VARIANT" = "lite" ]; then
+            FW_NAME="MI-R4A-lite.trx"
+          else
+            FW_NAME="MI-R4A.trx"
+          fi
+          cp -f "$TRX" "/opt/images/$FW_NAME"
           cp -f size-report.md /opt/images/size-report.md
-          cd /opt/images && md5sum MI-R4A.trx | tee md5sum.txt
+          cd /opt/images && md5sum "$FW_NAME" | tee md5sum.txt
+          echo "FW_NAME=$FW_NAME" >> "$GITHUB_ENV"
 
       - name: 上传 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MI-R4A-mihomo-${{ github.sha }}
+          name: MI-R4A-mihomo-${{ inputs.variant || 'full' }}-${{ github.sha }}
           path: |
             /opt/images/MI-R4A.trx
+            /opt/images/MI-R4A-lite.trx
             /opt/images/md5sum.txt
             /opt/images/size-report.md
           if-no-files-found: error
@@ -343,12 +393,13 @@ jobs:
       - name: 上传到 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: MI-R4A-mihomo-${{ github.run_number }}
-          name: MI-R4A mihomo 固件 build ${{ github.run_number }}
+          tag_name: MI-R4A-mihomo-${{ inputs.variant || 'full' }}-${{ github.run_number }}
+          name: MI-R4A mihomo (${{ inputs.variant || 'full' }}) 固件 build ${{ github.run_number }}
           body: |
             小米 R4A 千兆版 (MI-R4A) 固件，内置 **未压缩** 的 mihomo 与 easytier-lite
             (mipsle softfloat 全静态二进制，版本与大小见构建日志)，并预置精简 geo 数据。
 
+            - 变体: **${{ inputs.variant || 'full' }}** (lite = mihomo 用精简 tag 现场编译, 含 with_low_memory, 保留 fake-tcp)
             - squashfs 块大小提高到 1MiB（内核 SQUASHFS_FILE_MAX_SIZE 上限），Go 静态二进制压缩率明显改善
             - easytier 升到 v0.2.9，含 dhcp-ipv4 feature
             - 补齐 geoip.metadb / geosite.dat，GEOIP 规则离线可用
@@ -358,7 +409,7 @@ jobs:
             - easytier 部署：`/usr/bin/easytier-core -d --network-name <名字> --network-secret <密码> -p <对端地址>`
             - 详见仓库内 trunk/user/mihomo/mihomo-start 与 trunk/user/easytier/README.md
           files: |
-            /opt/images/MI-R4A.trx
+            /opt/images/${{ env.FW_NAME || 'MI-R4A.trx' }}
             /opt/images/md5sum.txt
             /opt/images/size-report.md
           fail_on_unmatched_files: true
