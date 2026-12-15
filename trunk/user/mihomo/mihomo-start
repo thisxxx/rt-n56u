@@ -711,6 +711,12 @@ do_start() {
 		sleep 1
 	done
 	pidof mihomo >/dev/null || { log "启动失败, 查看日志: $LOG"; tail -5 "$LOG"; exit 1; }
+	# OOM 保护: 内存耗尽时优先杀 mihomo, 保住 EasyTier 这条唯一的远程管理通道。
+	# oom_score_adj=+1000 (最大值) 让 mihomo 成为内核 OOM killer 的首选目标。
+	# 进程已起来后用 pidof 取真实 pid, 写入失败只忽略, 绝不影响 mihomo 服务本身。
+	for _mpid in $(pidof mihomo 2>/dev/null); do
+		echo +1000 > "/proc/$_mpid/oom_score_adj" 2>/dev/null || :
+	done
 	if [ "$(cat "$MODE_STAT" 2>/dev/null)" = "fallback" ]; then
 		log "兜底模式: 不接管流量, 每 $((RETRY_WAIT/60)) 分钟自动重试拉取订阅 (也可手动 mihomo-start update)"
 		# 不能用 nohup retry_daemon: nohup 是外部程序, 无法执行 shell 函数,

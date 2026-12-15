@@ -225,6 +225,14 @@ do_start() {
 
 	log "EasyTier 已启动 (pid $(pidof easytier-core))"
 
+	# OOM 保护: EasyTier 是用户唯一的远程管理通道, 内存耗尽时绝不能被内核 OOM killer 杀掉。
+	# oom_score_adj=-1000 (最小值) 表示豁免 OOM 击杀。core 可能以 -d 守护方式启动,
+	# $! 只是父进程, 必须用 pidof 取真实 pid (start/restart/autostart 都走这里, 每次新 pid 都写)。
+	# 写入失败只忽略, 绝不影响服务本身。
+	for _etpid in $(pidof easytier-core 2>/dev/null); do
+		echo -1000 > "/proc/$_etpid/oom_score_adj" 2>/dev/null || :
+	done
+
 	# 日志大小守护 (见 log_watcher 注释): 已在跑就不重复起
 	if [ -f "$WATCH_PID" ] && kill -0 "$(cat "$WATCH_PID" 2>/dev/null)" 2>/dev/null; then
 		:
