@@ -3013,7 +3013,7 @@ mihomo_rules_get_hook(int eid, webs_t wp, int argc, char **argv)
 static int
 mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 {
-	int i, enabled, ok, do_update, sed_rc, is_toggle;
+	int i, enabled, ok, do_update, sed_rc, is_toggle, skip_checks;
 	const char *sed_flag;
 	const char *err = NULL;
 	const char *act;
@@ -3030,6 +3030,8 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 	do_update = (act && !strcmp(act, "update")) ? 1 : 0;
 	/* 页面顶部的启用/开机自启开关切换走轻量分支, 不联网、不重建配置 */
 	is_toggle = (act && !strcmp(act, "toggle")) ? 1 : 0;
+	/* watchdog 只管守护进程, 不启动/重建服务: 没订阅地址(兜底模式)时也应能开关 */
+	skip_checks = (is_toggle && toggle_target && !strcmp(toggle_target, "watchdog"));
 
 	/* 启用开关不存 nvram, 按进程实际状态判断:
 	   toggle 时用前端传来的目标状态, 其它提交(应用设置/更新订阅)看当前进程。
@@ -3069,9 +3071,9 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 		do_update = 1;
 	}
 
-	if ((enabled || do_update) && !f_exists(MH_BIN))
+	if (!skip_checks && (enabled || do_update) && !f_exists(MH_BIN))
 		err = "固件里没有 /usr/bin/mihomo (编译时没开 CONFIG_FIRMWARE_INCLUDE_MIHOMO)";
-	else if ((enabled || do_update) && !*(nvram_safe_get("mh_sub_url")) && !f_exists(MH_SUB_FILE))
+	else if (!skip_checks && (enabled || do_update) && !*(nvram_safe_get("mh_sub_url")) && !f_exists(MH_SUB_FILE))
 		err = "订阅地址为空, 也没有已下载的配置: 没有改动 mihomo";
 
 	if (err) {
@@ -3114,6 +3116,21 @@ mihomo_action_hook(int eid, webs_t wp, int argc, char **argv)
 			websWrite(wp, "<script>parent.mihomo_apply_done(%d, '%s');</script>\n",
 				fakeip_rc == 0 ? 1 : 0,
 				fakeip_rc == 0 ? "" : "切换失败: 抢占更新锁失败或配置校验没过, 开关未改动, 详情看下面的日志");
+			return 0;
+		}
+		if (toggle_target && !strcmp(toggle_target, "watchdog")) {
+			int watchdog_rc;
+			const char *wwant = websGetVar(wp, "mh_toggle_state", "");
+			/* 目标状态缺失时按 nvram 现值取反兜底: mh_watchdog 不依赖 update_variables() 写 */
+			if (!wwant || !*wwant)
+				wwant = (nvram_get_int("mh_watchdog") == 1) ? "off" : "on";
+			/* 同步执行: 脚本自己写 nvram mh_watchdog 并立刻拉起/停止守护,
+			 * 不依赖底部"应用设置", 也不用后台进程 (无锁竞争, 无需异步轮询)。 */
+			watchdog_rc = doSystem("%s watchdog %s >/dev/null 2>&1", MH_CTL,
+				(!strcmp(wwant, "on") || !strcmp(wwant, "1")) ? "on" : "off");
+			websWrite(wp, "<script>parent.mihomo_apply_done(%d, '%s');</script>\n",
+				watchdog_rc == 0 ? 1 : 0,
+				watchdog_rc == 0 ? "" : "watchdog 开关失败, 详情看下面的日志");
 			return 0;
 		}
 	}

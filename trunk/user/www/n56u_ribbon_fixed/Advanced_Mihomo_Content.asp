@@ -35,6 +35,8 @@ var mh_pending_target = '';
 /* fake-ip 与 enable 同理: itoggle 只改 radio 的 attribute, checked 属性可能是旧值,
  * 目标状态由 JS 自己维护, 初值取页面加载时服务端按 nvram 渲染的值。 */
 var mh_fakeip_state = '0';
+/* watchdog 与 enable/fakeip 同理: 目标状态由 JS 自己维护 */
+var mh_watchdog_state = '0';
 /* 开关提交到回调之间置灰: 带锁的 fakeip 切换是同步的(十几秒), 期间不能连点,
  * 否则后一次请求会和前一次抢 .update.lock, 抢不到的那次虽然会失败回报,
  * 但用户会看到开关乱跳。这里用一个 JS 锁把所有开关一起挡到回调回来。 */
@@ -54,6 +56,8 @@ function initial(){
 	init_itoggle('mh_autostart', on_mh_autostart_toggle);
 	init_itoggle('mh_fakeip', on_mh_fakeip_toggle);
 	mh_fakeip_state = radio_value('mh_fakeip');
+	init_itoggle('mh_watchdog', on_mh_watchdog_toggle);
+	mh_watchdog_state = radio_value('mh_watchdog');
 
 	if (!login_safe())
 		E('btn_apply').disabled = true;
@@ -142,6 +146,12 @@ function on_mh_fakeip_toggle(){
 	toggle_submit('fakeip');
 }
 
+function on_mh_watchdog_toggle(){
+	if (mh_toggle_busy) return;
+	mh_watchdog_state = (mh_watchdog_state === '1') ? '0' : '1';
+	toggle_submit('watchdog');
+}
+
 /* 与 itoggle.js 保持一致地把 radio / fake checkbox / 滑块视觉还原到 v ('1'/'0') */
 function set_itoggle_value(id, v){
 	if (v === '1'){
@@ -168,6 +178,10 @@ function toggle_submit(target){
 			mh_fakeip_state = (mh_fakeip_state === '1') ? '0' : '1';
 			set_itoggle_value('mh_fakeip', mh_fakeip_state);
 		}
+		else if (target === 'watchdog'){
+			mh_watchdog_state = (mh_watchdog_state === '1') ? '0' : '1';
+			set_itoggle_value('mh_watchdog', mh_watchdog_state);
+		}
 		else
 			set_itoggle_value('mh_autostart', radio_value('mh_autostart') === '1' ? '0' : '1');
 		mh_toggle_busy = false;
@@ -178,7 +192,7 @@ function toggle_submit(target){
 	mh_pending_target = target;
 	document.form.mh_toggle_target.value = target;
 	/* 启用开关不存 nvram: 把点击后的目标状态单独传给后端 */
-	document.form.mh_toggle_state.value = (target === 'enable') ? mh_enable_state : (target === 'fakeip') ? mh_fakeip_state : '';
+	document.form.mh_toggle_state.value = (target === 'enable') ? mh_enable_state : (target === 'fakeip') ? mh_fakeip_state : (target === 'watchdog') ? mh_watchdog_state : '';
 	document.form.mh_action.value = 'toggle';
 	/* 确保上一次“保存脚本”失败留下的标记不会随开关切换再次触发写文件 */
 	document.form.mh_sed_save.value = '0';
@@ -231,6 +245,10 @@ function mihomo_apply_done(ok, msg){
 	if (mh_pending_target === 'fakeip'){
 		mh_fakeip_state = (mh_fakeip_state === '1') ? '0' : '1';
 		set_itoggle_value('mh_fakeip', mh_fakeip_state);
+	}
+	if (mh_pending_target === 'watchdog'){
+		mh_watchdog_state = (mh_watchdog_state === '1') ? '0' : '1';
+		set_itoggle_value('mh_watchdog', mh_watchdog_state);
 	}
 	mh_pending_target = '';
 	alert(msg);
@@ -375,6 +393,22 @@ function open_panel(){
                                         </tr>
 
                                         <tr>
+                                            <th>假死自动重启 (watchdog)<br><span style="font-weight: normal; color: #999;">默认关</span></th>
+                                            <td>
+                                                <div class="main_itoggle">
+                                                    <div id="mh_watchdog_on_of">
+                                                        <input type="checkbox" id="mh_watchdog_fake" <% nvram_match_x("", "mh_watchdog", "1", "value=1 checked"); %><% nvram_match_x("", "mh_watchdog", "0", "value=0"); %>>
+                                                    </div>
+                                                </div>
+                                                <div style="position: absolute; margin-left: -10000px;">
+                                                    <input type="radio" value="1" name="mh_watchdog" id="mh_watchdog_1" <% nvram_match_x("", "mh_watchdog", "1", "checked"); %>><#checkbox_Yes#>
+                                                    <input type="radio" value="0" name="mh_watchdog" id="mh_watchdog_0" <% nvram_match_x("", "mh_watchdog", "0", "checked"); %>><#checkbox_No#>
+                                                </div>
+                                                <span style="color: #999; margin-left: 8px;">开=进程还在但控制面板 API 无响应时自动完整重启 (不重拉订阅); 每 30 秒探测、连续 4 次失败(约 2 分钟)才判定, 重启后宽限 90 秒; 进程不在时守护自动退出, 不会拉起服务</span>
+                                            </td>
+                                        </tr>
+
+                                        <tr>
                                             <th colspan="2" style="background-color: #E3E3E3;">配置</th>
                                         </tr>
 
@@ -464,6 +498,7 @@ mihomo-start restart       重启 (不重新拉订阅)
 mihomo-start stop          停止
 mihomo-start status        看进程状态
 mihomo-start fakeip on|off|status DNS fake-ip 模式开关 (on=假 IP, off=真实 IP)
+mihomo-start watchdog on|off|status 假死自动重启开关 (on=API 无响应时完整重启, 不重拉订阅)
 mihomo-start autostart     仅在 mh_autostart=1 时启动 (开机钩子调用)</pre>
                                         <div style="margin-top: 6px; color: #777;">
                                             订阅地址两处都认，<b>页面里的优先</b>：nvram <code>mh_sub_url</code> &gt; <code>/etc/storage/mihomo/sub_url.txt</code>。

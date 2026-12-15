@@ -13,6 +13,9 @@
 #   mihomo-start fakeip     DNS 模式开关: on|off|status (存 nvram, 重启不丢)
 #                           on=客户端解析到 198.18.x.x 假 IP, 域名规则 100% 精准;
 #                           off=redir-host 真实 IP (默认); 基于本地配置重建并热加载 (失败才重启)
+#   mihomo-start watchdog   假死自动重启开关: on|off|status (存 nvram mh_watchdog, 默认关)
+#                           on=开即生效: 进程在但 API 无响应时完整重启 (跳过重拉订阅);
+#                           每 30s 探测, 连续 4 次失败(约 2 分钟)才判假死, 重启后 90s 宽限期
 #
 # ============ 关于内存 (重要) ============
 #
@@ -77,6 +80,13 @@ FETCH_STAT=/tmp/mihomo/.fetch_status
 MODE_STAT=/tmp/mihomo/.mode
 RETRY_PID=$RUNDIR/.retry.pid          # 兜底重试循环的 pid
 RETRY_WAIT=300                        # 兜底模式下重试间隔(秒)
+WATCHDOG_PID=$RUNDIR/.watchdog.pid    # 假死守护进程的 pid
+WD_COOLDOWN_FILE=$RUNDIR/.watchdog.start # 守护启动时刻(宽限期起点, 每次重新拉起刷新)
+WD_INTERVAL=30                        # watchdog 探测间隔(秒)
+WD_FAIL_MAX=4                         # 连续失败多少次才判假死(约 2 分钟)
+WD_TIMEOUT=5                          # 单次 curl 超时(秒)
+WD_GRACE=90                           # 重启后宽限期(秒), 期间不判假死
+CRASH_COOLDOWN=300                    # 进程消失(崩溃/OOM)后拉起冷却(秒), 防反复冲击内存
 LOG=/tmp/mihomo.log
 
 # ---- 端口约定 (与下方 iptables 规则一一对应, 改这里需同步改规则) ----
@@ -651,37 +661,47 @@ do_start() {
 	#   MODE=normal 且配置非空 -> 直接沿用, restart / 应用都不联网; run_update 在
 	#   fallback 下成功后回调 do_start 时 CFG 已换新、MODE 已 normal, 判据为假, 不二次下载。
 	# 首拉与 cron / 面板 update 共用一把锁避免并发写 $CFG_NEW; 进度写 FETCH_STAT 供面板轮询。
-	SUB_URL=$(sub_url_get)
-	OLD_MODE=$(cat "$MODE_STAT" 2>/dev/null)
-	if [ ! -s "$CFG" ] || [ "$OLD_MODE" != "normal" ]; then
-		mkdir -p "$RUNDIR"
-		if [ -z "$SUB_URL" ]; then
-			printf 'fail' > "$FETCH_STAT" 2>/dev/null
-			log "未配置订阅地址, 改用内置兜底配置启动 (请到面板填写订阅地址)"
+	if [ "$MIHOMO_SKIP_FETCH" = "1" ]; then
+		# watchdog 快速重启: 不联网重拉订阅, 直接沿用现有 /tmp/mihomo/config.yaml。
+		# 配置意外缺失/0 字节时才写兜底, 保证进程仍能起来、面板可进。
+		if [ ! -s "$CFG" ]; then
+			log "watchdog 重启: 配置缺失, 写兜底且不联网"
 			write_fallback_cfg || exit 1
 			printf 'fallback' > "$MODE_STAT" 2>/dev/null
-		elif update_lock_acquire; then
-			# 拿到锁才写 running: 并发分支绝不能覆盖正在进行的 update 状态位。
-			printf 'running' > "$FETCH_STAT" 2>/dev/null
-			# 与 cron / 面板 update 共用同一把锁: do_fetch 成功/失败两条路径都要释放
-			if do_fetch; then
-				printf 'normal' > "$MODE_STAT" 2>/dev/null
-				printf 'ok' > "$FETCH_STAT" 2>/dev/null
-			else
+		fi
+	else
+		SUB_URL=$(sub_url_get)
+		OLD_MODE=$(cat "$MODE_STAT" 2>/dev/null)
+		if [ ! -s "$CFG" ] || [ "$OLD_MODE" != "normal" ]; then
+			mkdir -p "$RUNDIR"
+			if [ -z "$SUB_URL" ]; then
 				printf 'fail' > "$FETCH_STAT" 2>/dev/null
-				log "订阅拉取失败, 改用内置兜底配置启动 (面板可进, 流量不接管)"
+				log "未配置订阅地址, 改用内置兜底配置启动 (请到面板填写订阅地址)"
 				write_fallback_cfg || exit 1
 				printf 'fallback' > "$MODE_STAT" 2>/dev/null
-			fi
-			_update_lock_release
-		else
-			# 拿不到锁(已有 update 在跑): 不拉、不写坏配置, 沿用现有 $CFG 启动;
-			# 连可用的 $CFG 都没有才写兜底。FETCH_STAT 由正在跑的 update 负责收尾,
-			# 这里绝不写 fail, 否则会覆盖它的 running/ok。
-			log "并发跳过首拉: 沿用现有配置启动"
-			if [ ! -s "$CFG" ]; then
-				write_fallback_cfg || exit 1
-				printf 'fallback' > "$MODE_STAT" 2>/dev/null
+			elif update_lock_acquire; then
+				# 拿到锁才写 running: 并发分支绝不能覆盖正在进行的 update 状态位。
+				printf 'running' > "$FETCH_STAT" 2>/dev/null
+				# 与 cron / 面板 update 共用同一把锁: do_fetch 成功/失败两条路径都要释放
+				if do_fetch; then
+					printf 'normal' > "$MODE_STAT" 2>/dev/null
+					printf 'ok' > "$FETCH_STAT" 2>/dev/null
+				else
+					printf 'fail' > "$FETCH_STAT" 2>/dev/null
+					log "订阅拉取失败, 改用内置兜底配置启动 (面板可进, 流量不接管)"
+					write_fallback_cfg || exit 1
+					printf 'fallback' > "$MODE_STAT" 2>/dev/null
+				fi
+				_update_lock_release
+			else
+				# 拿不到锁(已有 update 在跑): 不拉、不写坏配置, 沿用现有 $CFG 启动;
+				# 连可用的 $CFG 都没有才写兜底。FETCH_STAT 由正在跑的 update 负责收尾,
+				# 这里绝不写 fail, 否则会覆盖它的 running/ok。
+				log "并发跳过首拉: 沿用现有配置启动"
+				if [ ! -s "$CFG" ]; then
+					write_fallback_cfg || exit 1
+					printf 'fallback' > "$MODE_STAT" 2>/dev/null
+				fi
 			fi
 		fi
 	fi
@@ -743,6 +763,9 @@ do_start() {
 		fw_start
 	fi
 	dns_sync_start
+	# watchdog 开关开着时自动拉起守护 (开机/autostart/面板 enable/快速重启都会经此)。
+	# 内部自带"已在跑则跳过"判断, 不会重复起守护进程。
+	watchdog_maybe_start
 	log "已启动 (pid $(pidof mihomo)), 订阅: $SUB_URL_FILE, 自定义sed: $USER_SED"
 	# YACD 面板: 静态资源由固件编入 /usr/share/mihomo/ui, 由配置里的 external-ui 指过去
 	LANIP=$(nvram get lan_ipaddr 2>/dev/null)
@@ -979,6 +1002,151 @@ retry_daemon() {
 	rm -f "$RETRY_PID"
 }
 
+# ---------------------------------------------------------------------------
+# 假死守护 (watchdog): 进程还在、但 external-controller API 连续探测无响应 ->
+# 完整重启 (do_stop + MIHOMO_SKIP_FETCH=1 do_start), 跳过重拉订阅, 沿用现有
+# /tmp/mihomo/config.yaml; iptables / DNS 同步 / OOM 保护等 do_start 副作用照常。
+#
+# 前置检查: mh_watchdog 开关 + PID 文件主人是自己, 不满足守护直接退出。
+# 判定保守: 每 WD_INTERVAL 秒探测一次, 连续 WD_FAIL_MAX 次失败才判假死;
+# 启动/重启/崩溃拉起后 WD_GRACE 秒内不判; 单次 curl -m WD_TIMEOUT 秒。
+# 进程消失(崩溃/OOM)时按 mh_autostart 决定: =1 才拉起(带 CRASH_COOLDOWN 冷却),
+# 否则守护退出, 尊重用户"不常驻"意图。面板"启用"开关绑进程状态、不读 nvram,
+# 因此判据只用 mh_autostart。
+# 边界取舍: 用户手动 stop 但 mh_autostart 仍=1 时, 守护会在 CRASH_COOLDOWN 后
+# 把服务拉回来 —— 要长期停必须先关"开机自启"; 这是 autostart 方案的固有取舍,
+# 不额外引入标记文件。不设重启次数硬上限, 靠 CRASH_COOLDOWN 冷却防风暴。
+# ---------------------------------------------------------------------------
+# 注意: 必须直接调用(wd_self_pid >/dev/null), 不能写 $(wd_self_pid) ——
+# 命令替换会 fork 子 shell, /proc/self 就变成子 shell 的 pid, 不再是守护自己。
+wd_self_pid() {
+	read _S < /proc/self/stat 2>/dev/null
+	WD_SELF_PID=${_S%% *}
+	echo "$WD_SELF_PID"
+}
+
+wd_probe() {
+	# 由服务环境拉起时 PATH 可能不含 /usr/bin, 显式补全 (同 apply_config_live)
+	export PATH="/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
+	C=$(command -v curl 2>/dev/null); [ -n "$C" ] || C=/usr/bin/curl
+	[ -x "$C" ] || return 0    # 没有 curl 就不误杀
+	code=$("$C" -s -m "$WD_TIMEOUT" -o /dev/null -w '%{http_code}' \
+		http://127.0.0.1:9090/version 2>/dev/null)
+	[ "$code" = "200" ] && return 0
+	return 1
+}
+
+# 进程消失处理 (watchdog_daemon 循环开头与 sleep 后两处共用):
+# 返回 0 = 已处理(冷却中 / 已拉起), 调用方跳过本轮探测、继续下次循环;
+# 返回 1 = 守护应退出。
+# 判据只看 mh_autostart: =1 才拉起, 关/缺省则尊重用户"不常驻"意图、守护退出。
+# 拉起走与假死重启相同的安全路径, 但进程已消失故不做 do_stop/killall;
+# MIHOMO_SKIP_FETCH=1 保证不重拉订阅, 直接用 /tmp 现有配置启动。
+wd_handle_missing() {
+	local hm_last hm_now hm_wait
+	[ "$(nvram get mh_autostart 2>/dev/null)" = "1" ] || {
+		log "watchdog: mihomo 未运行且未开自启, 守护退出"
+		return 1
+	}
+	# 冷却起点复用 $WD_COOLDOWN_FILE (最近一次拉起/重启时刻), 防反复 OOM 冲击内存
+	hm_last=$(cat "$WD_COOLDOWN_FILE" 2>/dev/null)
+	case "$hm_last" in ''|*[!0-9]*) hm_last=0 ;; esac
+	hm_now=$(date +%s)
+	hm_wait=$((CRASH_COOLDOWN - (hm_now - hm_last)))
+	if [ "$hm_wait" -gt 0 ]; then
+		log "watchdog: mihomo 进程消失, 崩溃冷却中, $hm_wait 秒后重试"
+		return 0
+	fi
+	log "watchdog: mihomo 进程消失且已开自启, 判定崩溃并拉起 (不重拉订阅)"
+	if update_lock_acquire 1; then
+		# 子 shell 隔离: do_start 内部的 exit 只退子 shell, 锁能释放、循环能继续
+		# do_start 末尾会调 watchdog_maybe_start, 但本守护 PID 文件仍存活,
+		# watchdog_start 会 return 0 不重复拉起 —— 不会出现第二个守护。
+		( MIHOMO_SKIP_FETCH=1 do_start )
+		_update_lock_release
+	else
+		log "watchdog: update 进行中, 本轮跳过崩溃拉起"
+		return 0
+	fi
+	# 刷新起点: 与假死重启共用, 同时作为下一轮 WD_GRACE 宽限起点
+	printf '%s\n' "$(date +%s)" > "$WD_COOLDOWN_FILE"
+	return 0
+}
+
+watchdog_daemon() {
+	local fails=0 now last wpid miss
+	# 守护自己的 pid: 直接调用不能放 $(), 否则读到命令替换子 shell 的 pid
+	wd_self_pid >/dev/null
+	while :; do
+		# 每轮前置检查: 开关还开着 + PID 文件主人是自己 —— 不满足仍直接退出
+		[ "$(nvram get mh_watchdog 2>/dev/null)" = "1" ] || break
+		wpid=$(cat "$WATCHDOG_PID" 2>/dev/null)
+		[ "$WD_SELF_PID" = "$wpid" ] || break
+		# 进程消失: 交给 wd_handle_missing 按 mh_autostart 决定拉起还是退出
+		miss=0
+		pidof mihomo >/dev/null 2>&1 || { wd_handle_missing || break; miss=1; }
+		sleep "$WD_INTERVAL"
+		# 睡完再查一次, 走同一套崩溃拉起判断 (不再只看开关就 break)
+		pidof mihomo >/dev/null 2>&1 || { wd_handle_missing || break; miss=1; }
+		# 本轮出现过进程消失(冷却中或刚拉起): 跳过探测, 给新进程宽限期, 也避免 busy loop
+		[ "$miss" = 1 ] && continue
+		now=$(date +%s)
+		# 最近一次拉起时间由 $WD_COOLDOWN_FILE 提供, 文件异常则从现在算
+		last=$(cat "$WD_COOLDOWN_FILE" 2>/dev/null)
+		case "$last" in ''|*[!0-9]*) last=$now ;; esac
+		# 启动/刚重启/刚拉起后的宽限期内不判假死, 给 API 就绪留时间
+		[ $((now - last)) -ge "$WD_GRACE" ] || continue
+		if wd_probe; then
+			fails=0
+			continue
+		fi
+		fails=$((fails + 1))
+		[ "$fails" -ge "$WD_FAIL_MAX" ] || continue
+		log "mihomo 假死: 连续 $fails 次探测失败, 执行重启 (不重拉订阅)"
+		if update_lock_acquire 1; then
+			do_stop
+			sleep 1
+			# 子 shell 隔离: do_start 内部的 exit 只退子 shell, 锁能释放、循环能继续
+			( MIHOMO_SKIP_FETCH=1 do_start )
+			_update_lock_release
+		else
+			log "watchdog: update 进行中, 本轮跳过"
+			continue
+		fi
+		fails=0
+		last=$(date +%s)    # 重启后重新进入宽限期
+		printf '%s\n' "$last" > "$WD_COOLDOWN_FILE"  # 刷新崩溃冷却/宽限起点
+	done
+	# 只有 PID 文件主人是自己才删, 绝不误删新一代守护的 PID 文件
+	[ "$WD_SELF_PID" = "$(cat "$WATCHDOG_PID" 2>/dev/null)" ] && rm -f "$WATCHDOG_PID"
+}
+
+watchdog_start() {
+	[ "$(nvram get mh_watchdog 2>/dev/null)" = "1" ] || return 0
+	wpid=$(cat "$WATCHDOG_PID" 2>/dev/null)
+	if [ -n "$wpid" ] && kill -0 "$wpid" 2>/dev/null; then
+		return 0    # 已在跑, 不重复拉起
+	fi
+	printf '%s\n' "$(date +%s)" > "$WD_COOLDOWN_FILE"
+	# 与 retry_daemon 同样的子 shell 后台写法: 屏蔽 HUP, PID 由子 shell 自己写
+	( trap '' HUP; read _WS < /proc/self/stat 2>/dev/null; \
+	  [ -n "$_WS" ] && echo "${_WS%% *}" > "$WATCHDOG_PID"; \
+	  watchdog_daemon ) >/dev/null 2>&1 </dev/null &
+	return 0
+}
+
+watchdog_maybe_start() {
+	[ "$(nvram get mh_watchdog 2>/dev/null)" = "1" ] && watchdog_start
+	return 0
+}
+
+watchdog_stop() {
+	if [ -f "$WATCHDOG_PID" ]; then
+		wpid=$(cat "$WATCHDOG_PID" 2>/dev/null)
+		[ -n "$wpid" ] && kill "$wpid" 2>/dev/null || true
+		rm -f "$WATCHDOG_PID"
+	fi
+}
 
 case "$1" in
 	update) run_update ;;
@@ -1086,6 +1254,30 @@ case "$1" in
 			*) echo "用法: mihomo-start fakeip [on|off|status]"; exit 1 ;;
 		esac
 		;;
+	watchdog)
+		# 假死自动重启开关: 写 nvram 并立刻拉起/停止守护, 不依赖底部"应用设置"
+		case "$2" in
+			on)
+				nvram set mh_watchdog=1; nvram commit >/dev/null 2>&1
+				watchdog_start
+				log "watchdog 已开启 (保守判定: 每 ${WD_INTERVAL}s 探测, 连续 ${WD_FAIL_MAX} 次失败才重启)"
+				;;
+			off)
+				nvram set mh_watchdog=0; nvram commit >/dev/null 2>&1
+				watchdog_stop
+				log "watchdog 已关闭"
+				;;
+			status)
+				[ "$(nvram get mh_watchdog 2>/dev/null)" = "1" ] && echo "watchdog: 开" || echo "watchdog: 关"
+				if [ -f "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID" 2>/dev/null)" 2>/dev/null; then
+					echo "守护进程: running pid $(cat "$WATCHDOG_PID")"
+				else
+					echo "守护进程: stopped"
+				fi
+				;;
+			*) echo "用法: mihomo-start watchdog [on|off|status]"; exit 1 ;;
+		esac
+		;;
 	start|"") do_start ;;
-	*) echo "用法: mihomo-start [start|update|dns-sync|restart|stop|status|autostart|fakeip on|off|status]"; exit 1 ;;
+	*) echo "用法: mihomo-start [start|update|dns-sync|restart|stop|status|autostart|fakeip on|off|status|watchdog on|off|status]"; exit 1 ;;
 esac
