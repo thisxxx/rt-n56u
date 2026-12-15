@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "mihomo 变体: full=现役二进制原样 / lite=现场按精简 tag 交叉编译(with_low_memory)"
+        description: "mihomo 变体: full=现役二进制原样 / lite=现场交叉编译(with_gvisor+with_low_memory, 仅 low_memory 与 full 不同)"
         type: choice
         options: [full, lite]
         default: full
@@ -33,11 +33,16 @@ env:
   MAX_TRX_SIZE: 15204352
   # 未压缩 mihomo 的精确字节数 (full 变体默认值; lite 变体由准备步骤按实际编译结果覆盖)
   MIHOMO_SIZE: 30802086
-  # lite 变体的 mihomo 版本与精简 tag
-  # 注意: 保留 fake-tcp (Hysteria2 faketcp 传输), 因此不带 no_fake_tcp;
-  #       with_low_memory 把每连接 relay buffer 20K->16K / UDP 16K->8K, 是低内存设备的官方优化。
+  # lite 变体的 mihomo 版本与编译 tag
+  #   - 保留 fake-tcp (Hysteria2 faketcp 传输): 不带 no_fake_tcp
+  #   - with_gvisor 保留 gVisor 用户态网络栈: lite 与 full 唯一实质差异就是 low_memory,
+  #     TUN 三种栈(gVisor/Mixed/System)能力不变。代价是二进制涨回 full 体积(约 30.8MB)。
+  #   - with_low_memory 把每连接 relay buffer 20K->16K / UDP 16K->8K, 低内存设备官方优化。
+  #   - no_tailscale/no_zerotier/no_easytier 已删除: v1.18.10 源码无此功能, 是无效空 tag。
+  # 注意: R4A 分区上限 15204352B, full trx 已达 15181289B(余 23KB); lite 加回 gVisor 后
+  #       体积接近 full, 若编译后超上限会构建失败, 届时须回退 with_gvisor 或另腾空间。
   MIHOMO_REF: v1.18.10
-  MIHOMO_TAGS: no_tailscale,no_zerotier,no_easytier,with_low_memory
+  MIHOMO_TAGS: with_gvisor,with_low_memory
   # easytier: 与 K2P 保持一致, CI 内现拉 lite v0.2.9 (含 dhcp-ipv4 feature)
   # 大小由准备步骤按实际解包结果动态写入 GITHUB_ENV, 不再手工维护
   EASYTIER_SIZE: 0
@@ -152,7 +157,7 @@ jobs:
             rm -rf /tmp/mihomo-src
             git clone --depth 1 -b "$MIHOMO_REF" https://github.com/MetaCubeX/mihomo.git /tmp/mihomo-src
             # MIPS32 小端软浮点、CGO 关闭、全静态: 与 R4A 现役 full 二进制同一 ABI,
-            # -s -w -buildid= 去符号调试信息; with_low_memory 降低每连接 relay buffer。
+            # -s -w -buildid= 去符号调试信息; with_gvisor 保留 gVisor 网络栈, with_low_memory 降低每连接 relay buffer。
             ( cd /tmp/mihomo-src && \
               CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat \
               go build -trimpath -ldflags "-s -w -buildid=" -tags "$MIHOMO_TAGS" -o /tmp/mihomo-lite . )
@@ -399,7 +404,7 @@ jobs:
             小米 R4A 千兆版 (MI-R4A) 固件，内置 **未压缩** 的 mihomo 与 easytier-lite
             (mipsle softfloat 全静态二进制，版本与大小见构建日志)，并预置精简 geo 数据。
 
-            - 变体: **${{ inputs.variant || 'full' }}** (lite = mihomo 用精简 tag 现场编译, 含 with_low_memory, 保留 fake-tcp)
+            - 变体: **${{ inputs.variant || 'full' }}** (lite = mihomo 现场交叉编译, with_gvisor+with_low_memory, 仅 low_memory 与 full 不同, 保留 fake-tcp)
             - squashfs 块大小提高到 1MiB（内核 SQUASHFS_FILE_MAX_SIZE 上限），Go 静态二进制压缩率明显改善
             - easytier 升到 v0.2.9，含 dhcp-ipv4 feature
             - 补齐 geoip.metadb / geosite.dat，GEOIP 规则离线可用

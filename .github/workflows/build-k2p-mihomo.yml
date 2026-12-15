@@ -54,11 +54,15 @@ env:
   # easytier lite v0.3.2 (mipsel), CI 内下载解包, 不要在本地转存
   # 换版本只需改这一行 + ET_VER
   EASYTIER_URL: https://github.com/thisxxx/EasyTier/releases/download/lite-v0.3.2-20261204-b95a20b/easytier-lite-linux-mipsel.zip
-  # lite 变体的 mihomo 版本与精简 tag
-  # 注意: no_fake_tcp 已去掉 —— fake-tcp (Hysteria2 的 faketcp 传输) 必须保留,
-  #       去掉它等于砍掉该传输能力; 保留后编译出的二进制会略大, 但功能完整。
+  # lite 变体的 mihomo 版本与编译 tag
+  # 编译 tag 说明:
+  #   - 保留 fake-tcp (Hysteria2 faketcp 传输): 不带 no_fake_tcp
+  #   - with_low_memory 把每连接 relay buffer 20K->16K / UDP 16K->8K, 省内存
+  #   - with_gvisor 保留 gVisor 用户态网络栈: lite 与 full 唯一实质差异就是 low_memory,
+  #     TUN 三种栈(gVisor/Mixed/System)能力不变。代价是二进制涨回 full 体积(约 30.8MB)。
+  #   - no_tailscale/no_zerotier/no_easytier 已删除: v1.18.10 源码无此功能, 是无效空 tag。
   MIHOMO_REF: v1.18.10
-  MIHOMO_TAGS: no_tailscale,no_zerotier,no_easytier,with_low_memory
+  MIHOMO_TAGS: with_gvisor,with_low_memory
   # squashfs 块大小 (trunk/vendors/Ralink/MT7621/Makefile 里 mksquashfs -b)
   SQUASHFS_BLOCK: 524288
 
