@@ -1,4 +1,7 @@
 #!/bin/sh
+# 全局补全 PATH: 守护进程/开关分支可能在非 httpd 环境(SSH/开机脚本/autostart)
+# 拉起, 这些环境的 PATH 常缺 /usr/sbin, 会导致 nvram/curl 找不到而静默失效。
+export PATH="/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
 #
 # mihomo 启动脚本 (Padavan / 小米 R4A 千兆版, 16MB flash / 128MB RAM)
 # 安装位置: /usr/bin/mihomo-start (squashfs 只读区, 由固件编入)
@@ -1106,6 +1109,9 @@ watchdog_daemon() {
 		if update_lock_acquire 1; then
 			do_stop
 			sleep 1
+			# SIGTERM 可能对深度假死进程无效(内核态卡死/STOP 冻结), 补 SIGKILL 兜底,
+			# 确保旧进程真正退出, 否则 do_start 会因"已在跑"跳过, 假死无法自愈。
+			pidof mihomo >/dev/null 2>&1 && killall -9 mihomo 2>/dev/null && sleep 1
 			# 子 shell 隔离: do_start 内部的 exit 只退子 shell, 锁能释放、循环能继续
 			( MIHOMO_SKIP_FETCH=1 do_start )
 			_update_lock_release
