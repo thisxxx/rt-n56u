@@ -89,7 +89,7 @@ WD_INTERVAL=30                        # watchdog 探测间隔(秒)
 WD_FAIL_MAX=4                         # 连续失败多少次才判假死(约 2 分钟)
 WD_TIMEOUT=5                          # 单次 curl 超时(秒)
 WD_GRACE=90                           # 重启后宽限期(秒), 期间不判假死
-CRASH_COOLDOWN=300                    # 进程消失(崩溃/OOM)后拉起冷却(秒), 防反复冲击内存
+CRASH_COOLDOWN=100                    # 进程消失(崩溃/OOM)后拉起冷却(秒), 防反复冲击内存
 LOG=/tmp/mihomo.log
 
 # ---- 端口约定 (与下方 iptables 规则一一对应, 改这里需同步改规则) ----
@@ -1089,6 +1089,11 @@ watchdog_daemon() {
 		miss=0
 		pidof mihomo >/dev/null 2>&1 || { wd_handle_missing || break; miss=1; }
 		sleep "$WD_INTERVAL"
+		# 睡完重新校验 PID 文件主人: 若启动竞态曾产生过第二个守护, PID 文件只指向
+		# 最新那个, 非主人者在此自行退出, 保证任何时刻最多一个守护在探测/重启
+		# (否则两个守护会各自判假死、重复触发重启, 日志成对出现)。
+		wpid=$(cat "$WATCHDOG_PID" 2>/dev/null)
+		[ "$WD_SELF_PID" = "$wpid" ] || break
 		# 睡完再查一次, 走同一套崩溃拉起判断 (不再只看开关就 break)
 		pidof mihomo >/dev/null 2>&1 || { wd_handle_missing || break; miss=1; }
 		# 本轮出现过进程消失(冷却中或刚拉起): 跳过探测, 给新进程宽限期, 也避免 busy loop
@@ -1129,14 +1134,22 @@ watchdog_daemon() {
 
 watchdog_start() {
 	[ "$(nvram get mh_watchdog 2>/dev/null)" = "1" ] || return 0
+	# mkdir 原子锁: 面板 watchdog on 与 do_start 末尾 watchdog_maybe_start 会并发进入。
+	# 单靠"读 PID 文件 + kill -0"去重有 TOCTOU 竞态: 两者都读到空就各 spawn 一个守护。
+	# busybox mkdir 是原子操作, 抢到锁者才能继续; 子 shell 写完 PID 后自行释放锁,
+	# 使"锁存在"覆盖整个 spawn 窗口, 并发者在此期间 mkdir 失败直接返回。
+	WD_LOCK="$RUNDIR/.watchdog.lock"
+	mkdir "$WD_LOCK" 2>/dev/null || return 0
 	wpid=$(cat "$WATCHDOG_PID" 2>/dev/null)
 	if [ -n "$wpid" ] && kill -0 "$wpid" 2>/dev/null; then
+		rmdir "$WD_LOCK" 2>/dev/null
 		return 0    # 已在跑, 不重复拉起
 	fi
 	printf '%s\n' "$(date +%s)" > "$WD_COOLDOWN_FILE"
 	# 与 retry_daemon 同样的子 shell 后台写法: 屏蔽 HUP, PID 由子 shell 自己写
 	( trap '' HUP; read _WS < /proc/self/stat 2>/dev/null; \
 	  [ -n "$_WS" ] && echo "${_WS%% *}" > "$WATCHDOG_PID"; \
+	  rmdir "$WD_LOCK" 2>/dev/null; \
 	  watchdog_daemon ) >/dev/null 2>&1 </dev/null &
 	return 0
 }
@@ -1152,6 +1165,7 @@ watchdog_stop() {
 		[ -n "$wpid" ] && kill "$wpid" 2>/dev/null || true
 		rm -f "$WATCHDOG_PID"
 	fi
+	rmdir "$RUNDIR/.watchdog.lock" 2>/dev/null || true   # 清残留锁, 避免下次无法开启
 }
 
 case "$1" in
