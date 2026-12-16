@@ -1067,7 +1067,8 @@ wd_handle_missing() {
 		# 子 shell 隔离: do_start 内部的 exit 只退子 shell, 锁能释放、循环能继续
 		# do_start 末尾会调 watchdog_maybe_start, 但本守护 PID 文件仍存活,
 		# watchdog_start 会 return 0 不重复拉起 —— 不会出现第二个守护。
-		( MIHOMO_SKIP_FETCH=1 MIHOMO_WD_SELF=1 do_start )
+		# 独立后缀: 否则此子shell继承 _mihomo_watchdog cmdline, 被关闭/去重误判为守护
+		( export MIHOMO_SKIP_FETCH=1 MIHOMO_WD_SELF=1; exec "$0" _mihomo_wd_start )
 		_update_lock_release
 	else
 		log "watchdog: update 进行中, 本轮跳过崩溃拉起"
@@ -1127,7 +1128,8 @@ watchdog_daemon() {
 			# 确保旧进程真正退出, 否则 do_start 会因"已在跑"跳过, 假死无法自愈。
 			pidof mihomo >/dev/null 2>&1 && killall -9 mihomo 2>/dev/null && sleep 1
 			# 子 shell 隔离: do_start 内部的 exit 只退子 shell, 锁能释放、循环能继续
-			( MIHOMO_SKIP_FETCH=1 MIHOMO_WD_SELF=1 do_start )
+			# 独立后缀: 否则此子shell继承 _mihomo_watchdog cmdline, 被关闭/去重误判为守护
+			( export MIHOMO_SKIP_FETCH=1 MIHOMO_WD_SELF=1; exec "$0" _mihomo_wd_start )
 			_update_lock_release
 		else
 			log "watchdog: update 进行中, 本轮跳过"
@@ -1195,6 +1197,7 @@ case "$1" in
 	_mihomo_watchdog) wd_self_pid >/dev/null; watchdog_daemon ;;
 	_mihomo_dnssync) dns_sync_daemon ;;
 	_mihomo_retry) retry_daemon ;;
+	_mihomo_wd_start) do_start ;;
 	update) run_update ;;
 	dns-sync) sync_dnsmasq_live ;;
 	restart) do_stop; sleep 1; do_start ;;
