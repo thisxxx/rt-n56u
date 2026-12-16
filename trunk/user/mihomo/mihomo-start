@@ -1065,7 +1065,7 @@ wd_handle_missing() {
 		# 子 shell 隔离: do_start 内部的 exit 只退子 shell, 锁能释放、循环能继续
 		# do_start 末尾会调 watchdog_maybe_start, 但本守护 PID 文件仍存活,
 		# watchdog_start 会 return 0 不重复拉起 —— 不会出现第二个守护。
-		( MIHOMO_SKIP_FETCH=1 do_start )
+		( MIHOMO_SKIP_FETCH=1 MIHOMO_WD_SELF=1 do_start )
 		_update_lock_release
 	else
 		log "watchdog: update 进行中, 本轮跳过崩溃拉起"
@@ -1118,7 +1118,7 @@ watchdog_daemon() {
 			# 确保旧进程真正退出, 否则 do_start 会因"已在跑"跳过, 假死无法自愈。
 			pidof mihomo >/dev/null 2>&1 && killall -9 mihomo 2>/dev/null && sleep 1
 			# 子 shell 隔离: do_start 内部的 exit 只退子 shell, 锁能释放、循环能继续
-			( MIHOMO_SKIP_FETCH=1 do_start )
+			( MIHOMO_SKIP_FETCH=1 MIHOMO_WD_SELF=1 do_start )
 			_update_lock_release
 		else
 			log "watchdog: update 进行中, 本轮跳过"
@@ -1155,6 +1155,9 @@ watchdog_start() {
 }
 
 watchdog_maybe_start() {
+	# 守护自身触发的重启/拉起(假死重启、崩溃拉起)传 MIHOMO_WD_SELF=1:
+	# 调用者就是一个活着的守护, 绝不能再拉第二个, 否则双守护会重复探测/重启。
+	[ "$MIHOMO_WD_SELF" = "1" ] && return 0
 	[ "$(nvram get mh_watchdog 2>/dev/null)" = "1" ] && watchdog_start
 	return 0
 }
