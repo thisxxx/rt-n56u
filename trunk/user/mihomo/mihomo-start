@@ -299,7 +299,9 @@ dns_sync_start() {
 	if [ -f "$DNS_SYNC_PID" ] && kill -0 "$(cat "$DNS_SYNC_PID")" 2>/dev/null; then
 		return 0
 	fi
-	( trap '' HUP; dns_sync_daemon ) >/dev/null 2>&1 </dev/null &
+	# exec 成独立子命令: 否则在 watchdog 守护派生的子shell里会继承 _mihomo_watchdog
+	# cmdline, 被误当成第二个 watchdog 守护。exec 不换 PID, $! 仍准确。
+	( trap '' HUP; exec "$0" _mihomo_dnssync ) >/dev/null 2>&1 </dev/null &
 	echo $! > "$DNS_SYNC_PID"
 }
 
@@ -755,7 +757,7 @@ do_start() {
 			# 拿到的正是这个后台子 shell 的 pid。
 			( trap '' HUP; read _SELF_STAT < /proc/self/stat 2>/dev/null; \
 			  [ -n "$_SELF_STAT" ] && echo "${_SELF_STAT%% *}" > "$RETRY_PID"; \
-			  retry_daemon ) >/dev/null 2>&1 </dev/null &
+			  exec "$0" _mihomo_retry ) >/dev/null 2>&1 </dev/null &
 			_RETRY_BG=$!
 			# 日志优先读子 shell 写的文件; 它刚起步可能还没落盘, 回退到 $! 仅作展示
 			RETRY_SHOW=$(cat "$RETRY_PID" 2>/dev/null)
@@ -1191,6 +1193,8 @@ watchdog_stop() {
 
 case "$1" in
 	_mihomo_watchdog) wd_self_pid >/dev/null; watchdog_daemon ;;
+	_mihomo_dnssync) dns_sync_daemon ;;
+	_mihomo_retry) retry_daemon ;;
 	update) run_update ;;
 	dns-sync) sync_dnsmasq_live ;;
 	restart) do_stop; sleep 1; do_start ;;
