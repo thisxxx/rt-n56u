@@ -20,6 +20,8 @@
 # 只把配置落盘后用两个 -c 启动 core:
 #   /usr/bin/easytier-core -c /tmp/easytier/config1.toml [-c /tmp/easytier/config2.toml]
 # 用 printf '%s\n' 写盘, 不做 eval, 保留 TOML 里的反斜杠/引号/换行原样。
+# 日志级别通过环境变量 RUST_LOG 控制 (默认 error, 可被外部 RUST_LOG=debug 覆盖),
+# 不传 --console-log-level; 防火墙在 tun UP 后重放 (见 wait_tun_and_apply_fw)。
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 export PATH
@@ -37,6 +39,8 @@ WATCH_PID=$RUNDIR/.logwatch.pid	# 日志守护 pid 文件
 LOG_MAX=1048576		# 上限 1MB, 超过即截断 (/tmp 是内存, 128MB 机器别留大日志)
 LOG_KEEP=300		# 截断后保留的最后行数
 LOG_CHECK=60		# 日志守护检查间隔(秒)
+TUN_WAIT=8		# 等待首个 UP tun 的最长秒数 (0.3.4 多 -c 时 tun 晚于 core 数秒)
+TUN_REPLAY=3		# 首次 apply 后延迟重放的秒数 (覆盖后续实例陆续建 tun)
 
 log() {
 	logger -t easytier "$*" 2>/dev/null
@@ -104,6 +108,54 @@ do_stop() {
 	return 0
 }
 
+# 是否存在至少一个 UP 的 tun<数字> (与 easytier-firewall detect_tun 同口径:
+# 读 /sys/class/net/$name/flags 的 IFF_UP 0x1 位, 忽略 DOWN 的残留 tun)。
+# 注意脚本开头 set -f 关闭了通配符展开, 所以在子 shell 里先 set +f 再扫目录。
+tun_up() {
+	(
+		set +f
+		for f in /sys/class/net/tun[0-9]*/flags; do
+			[ -r "$f" ] || continue
+			read -r flags 2>/dev/null < "$f" || [ -n "$flags" ] || continue
+			case "$flags" in
+				0[xX][0-9a-fA-F]*) ;;
+				*) continue ;;
+			esac
+			hex=${flags#??}
+			case "$hex" in
+				*[!0-9a-fA-F]*) continue ;;
+			esac
+			[ $(( 0x$hex & 1 )) -eq 1 ] && exit 0
+		done
+		exit 1
+	)
+}
+
+# 等 core 建好 tun 再下发防火墙规则: 0.3.4 多 -c 并行起两个实例时, tun0/tun1
+# 往往晚于 core 3~5 秒才 UP, 之前 sleep 2 后立刻 apply 会让 detect_tun() 拿到
+# 空列表, EASYTIER_IN/EASYTIER_FWD 一条 tun 规则都没有且之后无重放机制。
+# 这里最多等 TUN_WAIT 秒 (每秒查一次), 见到首个 UP tun 先 apply 一次, 再等
+# TUN_REPLAY 秒 apply 第二次覆盖后续 tun; 始终无 UP tun (纯客户端 no_tun /
+# listeners=[]) 超时后仍 apply 一次, 保证协议端口规则照常下发。apply 幂等,
+# 重复调用安全。
+wait_tun_and_apply_fw() {
+	[ -x "$FW" ] || return 0
+
+	i=0
+	while [ "$i" -lt "$TUN_WAIT" ]; do
+		if tun_up; then
+			"$FW" apply
+			sleep "$TUN_REPLAY"
+			"$FW" apply
+			return 0
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+
+	"$FW" apply
+}
+
 do_start() {
 	[ -x "$BIN" ] || { log "错误: 找不到 $BIN"; return 1; }
 
@@ -139,7 +191,13 @@ do_start() {
 		fi
 	fi
 
-	log "启动: $BIN $*"
+	# 0.3.4 lite 日志级别只认 RUST_LOG 环境变量 (不认 ET_CONSOLE_LOG_LEVEL,
+	# TOML [console_logger] 在 lite 版也不生效), 且优先级高于 --console-log-level,
+	# 在加载 -c 文件前初始化。默认 error 与原 --console-log-level error 等价;
+	# 排障可在 SSH 用 RUST_LOG=debug easytier-start restart 临时覆盖。
+	export RUST_LOG="${RUST_LOG:-error}"
+
+	log "启动: $BIN $* (RUST_LOG=$RUST_LOG)"
 	nohup "$BIN" "$@" </dev/null >>"$LOG" 2>&1 &
 
 	sleep 2
@@ -171,8 +229,8 @@ do_start() {
 		echo $! > "$WATCH_PID"
 	fi
 
-	# 防火墙: 放行 EasyTier 协议端口与 tun 转发 (规则由 easytier-firewall 维护)
-	[ -x "$FW" ] && "$FW" apply
+	# 防火墙: 等 tun UP 后放行 EasyTier 协议端口与 tun 转发 (见 wait_tun_and_apply_fw)
+	wait_tun_and_apply_fw
 
 	return 0
 }
