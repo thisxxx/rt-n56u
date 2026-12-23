@@ -2185,6 +2185,7 @@ easytier_write_runner(void)
 {
 	FILE *fp;
 	const char *cfg2;
+	const char *lv;
 
 	if (mkdir("/tmp/easytier", 0755) != 0 && errno != EEXIST)
 		return -1;
@@ -2202,6 +2203,14 @@ easytier_write_runner(void)
 	cfg2 = nvram_safe_get("et_config2");
 	if (nvram_get_int("et_config2_enable") && cfg2 && *cfg2)
 		fputs(" -c /tmp/easytier/config2.toml", fp);
+
+	/* 日志等级: 与 easytier-start 同口径, 只认 lite 支持的 6 个值, 非法/空回落 error */
+	lv = nvram_safe_get("et_log_level");
+	if (!lv || (*lv && strcmp(lv, "error") && strcmp(lv, "warn") &&
+	    strcmp(lv, "info") && strcmp(lv, "debug") &&
+	    strcmp(lv, "trace") && strcmp(lv, "off")))
+		lv = "error";
+	fprintf(fp, " --console-log-level %s", lv);
 
 	fputs(" &\n", fp);
 

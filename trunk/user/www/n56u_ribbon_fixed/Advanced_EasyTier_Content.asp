@@ -245,6 +245,23 @@ function refresh_state(){
                                         </tr>
 
                                         <tr>
+                                            <th>日志等级</th>
+                                            <td>
+                                                <select name="et_log_level" class="input-medium">
+                                                    <option value="error" <% nvram_match_x("", "et_log_level", "error", "selected"); %><% nvram_match_x("", "et_log_level", "", "selected"); %>>error</option>
+                                                    <option value="warn" <% nvram_match_x("", "et_log_level", "warn", "selected"); %>>warn</option>
+                                                    <option value="info" <% nvram_match_x("", "et_log_level", "info", "selected"); %>>info</option>
+                                                    <option value="debug" <% nvram_match_x("", "et_log_level", "debug", "selected"); %>>debug</option>
+                                                    <option value="trace" <% nvram_match_x("", "et_log_level", "trace", "selected"); %>>trace</option>
+                                                    <option value="off" <% nvram_match_x("", "et_log_level", "off", "selected"); %>>off</option>
+                                                </select>
+                                                <div style="color: #999; margin-top: 4px;">
+                                                    保存至 nvram <code>et_log_level</code>，默认 <code>error</code>；只保存配置，点上方「重启服务」后以 <code>--console-log-level</code> 生效，对多配置/多实例统一生效。
+                                                </div>
+                                            </td>
+                                        </tr>
+
+                                        <tr>
                                             <th colspan="2" style="background-color: #E3E3E3;">config 配置文件</th>
                                         </tr>
 
@@ -363,8 +380,8 @@ function refresh_state(){
                                             <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2"><b>数组，可多值</b>；省略时缺省 <code>tcp+udp 0.0.0.0:11010</code>。<b>与 <code>listeners = []</code> 互斥</b></td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--no-listener</code></td><td style="padding: 2px 6px;">顶层 <code>listeners = []</code></td></tr>
                                             <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">数组写成空即不监听、只主动出连（纯客户端/只出不进）；TOML 里没有 <code>no_listener</code> 开关，不要和上面的监听地址同时写</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--console-log-level</code></td><td style="padding: 2px 6px;"><b>不写入 config</b>（进程级，固件默认 <code>--console-log-level error</code>）</td></tr>
-                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">日志是<b>进程级</b>的：一个进程加载多份配置 / 运行多个实例时共用一套日志，只能统一设一个级别。lite 0.3.4 支持 <code>trace</code> / <code>debug</code> / <code>info</code> / <code>warn</code> / <code>error</code> / <code>off</code>（默认 <code>info</code>），只能通过命令行 <code>--console-log-level</code> 指定；TOML 的 <code>[console_logger]</code> / <code>[file_logger]</code> 会被静默忽略，lite 未实现文件日志。固件默认 <code>error</code>，排障可在 SSH 执行 <code>ET_CONSOLE_LOG_LEVEL=debug easytier-start restart</code>。注意 <code>RUST_LOG</code> 环境变量优先级高于 <code>--console-log-level</code>，故启动脚本会 <code>unset RUST_LOG</code></td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--console-log-level</code></td><td style="padding: 2px 6px;"><b>不写入 config</b>；由页面「日志等级」下拉框设置，启动时转为 <code>--console-log-level</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">日志是<b>进程级</b>的：一个进程加载多份配置 / 运行多个实例时共用一套日志，只能统一设一个级别。lite 0.3.4 只能在启动时通过命令行 <code>--console-log-level</code> 指定（<code>trace</code> / <code>debug</code> / <code>info</code> / <code>warn</code> / <code>error</code> / <code>off</code>，默认 <code>info</code>）；TOML 的 <code>[console_logger]</code> / <code>[file_logger]</code> 会被静默忽略，lite 未实现文件日志。本固件默认 <code>error</code>，由面板「日志等级」下拉框写入 nvram <code>et_log_level</code>，点上方「重启服务」后以 <code>--console-log-level</code> 生效</td></tr>
                                             <tr><td style="padding: 2px 6px;"><code>--help</code> / <code>--version</code></td><td style="padding: 2px 6px;">—</td></tr>
                                             <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">在 SSH 里确认当前二进制版本与可用参数</td></tr>
                                         </table>

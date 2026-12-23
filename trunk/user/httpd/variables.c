@@ -960,6 +960,8 @@
 			{"et_config1", "", NULL, EVM_BLOCK_UNSAFE},
 			{"et_config2", "", NULL, EVM_BLOCK_UNSAFE},
 			{"et_config2_enable", "", NULL, EVM_BLOCK_UNSAFE},
+			/* et_log_level 控制 --console-log-level 日志等级 (error/warn/info/debug/trace/off, 默认 error) */
+			{"et_log_level", "", NULL, EVM_BLOCK_UNSAFE},
 			{0,0,0,0}
 		};
 
