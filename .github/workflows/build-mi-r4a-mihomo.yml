@@ -43,10 +43,10 @@ env:
   #       体积接近 full, 若编译后超上限会构建失败, 届时须回退 with_gvisor 或另腾空间。
   MIHOMO_REF: v1.18.10
   MIHOMO_TAGS: with_gvisor,with_low_memory
-  # easytier: 与 K2P 保持一致, CI 内现拉 lite v0.2.9 (含 dhcp-ipv4 feature)
+  # easytier: 与 K2P 保持一致, CI 内现拉 lite v0.3.3
   # 大小由准备步骤按实际解包结果动态写入 GITHUB_ENV, 不再手工维护
   EASYTIER_SIZE: 0
-  EASYTIER_URL: https://github.com/thisxxx/EasyTier/releases/download/lite-v0.3.2-20261204-b95a20b/easytier-lite-linux-mipsel.zip
+  EASYTIER_URL: https://github.com/thisxxx/EasyTier/releases/download/lite-v0.3.3-20261223-c9c8f72/easytier-lite-linux-mipsel.zip
   # squashfs 块大小 (trunk/vendors/Ralink/MT7621/Makefile 里 mksquashfs -b)
   # R4A 只有 14.50 MiB 分区, 且要塞 mihomo(30.8MB) + easytier(7.8MB) + yacd + geo,
   # 512K 块装不下(实测超限 32,638 B)。提到 1M: mihomo 省 198,976 B, easytier 省 73,668 B,
@@ -115,12 +115,12 @@ jobs:
         with:
           go-version: '1.22'
 
-      - name: 准备 easytier 二进制（CI 内拉 v0.2.9 lite）
+      - name: 准备 easytier 二进制（CI 内拉 v0.3.3 lite）
         run: |
           set -euo pipefail
           T=/opt/rt-n56u/trunk
 
-          # 仓库里那份是 v0.2.0 (无 dhcp-ipv4), 这里换成 v0.2.9 并与 K2P 保持一致
+          # 仓库里那份是旧版, 这里换成 v0.3.3 并与 K2P 保持一致
           rm -rf /tmp/et && mkdir -p /tmp/et
           curl -fL --retry 3 --retry-delay 5 -o /tmp/et.zip "$EASYTIER_URL"
           unzip -q -o /tmp/et.zip -d /tmp/et
@@ -145,7 +145,7 @@ jobs:
           echo "easytier-core: $EASYSZ 字节 ($(awk "BEGIN{printf \"%.3f\", $EASYSZ/1048576}") MiB)"
           # dhcp-ipv4 feature 自检: 二进制里应存在相关字符串
           strings "$T/user/easytier/easytier-core" 2>/dev/null | grep -qi 'dhcp' \
-            && echo "dhcp 相关符号存在" || echo "::warning::未见 dhcp 字符串, 请确认 0.2.9 包是否正确"
+            && echo "dhcp 相关符号存在" || echo "::warning::未见 dhcp 字符串, 请确认 0.3.3 包是否正确"
 
       - name: 准备 mihomo 二进制（lite 变体现场交叉编译）
         run: |
@@ -406,7 +406,7 @@ jobs:
 
             - 变体: **${{ inputs.variant || 'full' }}** (lite = mihomo 现场交叉编译, with_gvisor+with_low_memory, 仅 low_memory 与 full 不同, 保留 fake-tcp)
             - squashfs 块大小提高到 1MiB（内核 SQUASHFS_FILE_MAX_SIZE 上限），Go 静态二进制压缩率明显改善
-            - easytier 升到 v0.2.9，含 dhcp-ipv4 feature
+            - easytier 升到 v0.3.3
             - 补齐 geoip.metadb / geosite.dat，GEOIP 规则离线可用
             - 源码 commit: ${{ github.sha }}
             - mihomo 部署：刷入后在「系统管理 → 服务 → 启动脚本」加一行 `/usr/bin/mihomo-start &`，
