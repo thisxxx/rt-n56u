@@ -16,12 +16,12 @@
 #   et_config2        第二份 TOML 配置文本 (可选) -> /tmp/easytier/config2.toml
 #   et_config2_enable = 1 且 et_config2 非空时启用第二份配置
 #
-# 本脚本不再拼接任何命令行参数 (无 --network-name / -p / -n / --no-tun 等),
-# 只把配置落盘后用两个 -c 启动 core:
-#   /usr/bin/easytier-core -c /tmp/easytier/config1.toml [-c /tmp/easytier/config2.toml]
+# 本脚本不再拼接任何网络参数 (无 --network-name / -p / -n / --no-tun 等),
+# 只把配置落盘后用 -c 指定配置文件, 并统一追加 --console-log-level:
+#   /usr/bin/easytier-core -c /tmp/easytier/config1.toml [-c /tmp/easytier/config2.toml] --console-log-level error
 # 用 printf '%s\n' 写盘, 不做 eval, 保留 TOML 里的反斜杠/引号/换行原样。
-# 日志级别通过环境变量 RUST_LOG 控制 (默认 error, 可被外部 RUST_LOG=debug 覆盖),
-# 不传 --console-log-level; 防火墙在 tun UP 后重放 (见 wait_tun_and_apply_fw)。
+# 日志是进程级的: 级别通过 --console-log-level 指定 (默认 error, 可用 ET_CONSOLE_LOG_LEVEL 覆盖),
+# 并 unset RUST_LOG 避免其以更高优先级盖掉命令行级别; 防火墙在 tun UP 后重放 (见 wait_tun_and_apply_fw)。
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 export PATH
@@ -191,13 +191,14 @@ do_start() {
 		fi
 	fi
 
-	# 0.3.4 lite 日志级别只认 RUST_LOG 环境变量 (不认 ET_CONSOLE_LOG_LEVEL,
-	# TOML [console_logger] 在 lite 版也不生效), 且优先级高于 --console-log-level,
-	# 在加载 -c 文件前初始化。默认 error 与原 --console-log-level error 等价;
-	# 排障可在 SSH 用 RUST_LOG=debug easytier-start restart 临时覆盖。
-	export RUST_LOG="${RUST_LOG:-error}"
+	# 日志是进程级的: lite 0.3.4 用 --console-log-level 对所有实例统一生效,
+	# TOML [console_logger] 不生效。默认 error (与原参数式一致);
+	# 排障可在 SSH 用 ET_CONSOLE_LOG_LEVEL=debug easytier-start restart 覆盖。
+	# lite 未实现官方 ET_CONSOLE_LOG_LEVEL 环境变量读取, 故由本脚本转成命令行参数。
+	unset RUST_LOG
+	set -- "$@" --console-log-level "${ET_CONSOLE_LOG_LEVEL:-error}"
 
-	log "启动: $BIN $* (RUST_LOG=$RUST_LOG)"
+	log "启动: $BIN $*"
 	nohup "$BIN" "$@" </dev/null >>"$LOG" 2>&1 &
 
 	sleep 2
