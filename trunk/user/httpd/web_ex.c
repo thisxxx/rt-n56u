@@ -2176,80 +2176,15 @@ easytier_html_escape(webs_t wp, const char *s)
 	}
 }
 
-/* 生成一份"伸手可复制"的可执行命令快照, 只用于排错/手动执行 */
-static void
-easytier_sh_arg(FILE *fp, const char *opt, const char *val)
-{
-	const char *p;
-
-	if (!val || !*val)
-		return;
-
-	fprintf(fp, " \\\n    %s '", opt);
-	for (p = val; *p; p++) {
-		if (*p == '\'')
-			fputs("'\\''", fp);
-		else
-			fputc(*p, fp);
-	}
-	fputc('\'', fp);
-}
-
-static void
-easytier_sh_arg_trim(char *s)
-{
-	char *p = s;
-	size_t n;
-
-	while (*p == ' ' || *p == '\t')
-		p++;
-	if (p != s)
-		memmove(s, p, strlen(p) + 1);
-
-	n = strlen(s);
-	while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t'))
-		s[--n] = 0;
-}
-
-/* 可重复参数: nvram 里是【空格分隔】的一串值, 拆开后每个值各占一个 argv。
- * 空格 / 制表 / 回车 / 换行都算分隔符; 连续分隔符只算一个, 不产生空参数。
- * 值和 easytier-start 的拆法必须一致(那边是 IFS 默认拆词 + tr -s ' ')。 */
-static void
-easytier_sh_arg_list(FILE *fp, const char *opt, const char *val)
-{
-	const char *p;
-	char item[512];
-	size_t n;
-
-	if (!val)
-		return;
-
-	p = val;
-	for (;;) {
-		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
-			p++;
-		if (!*p)
-			break;
-
-		n = 0;
-		while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
-			if (n < sizeof(item) - 1)
-				item[n++] = *p;
-			p++;
-		}
-		item[n] = 0;
-
-		easytier_sh_arg_trim(item);
-		if (*item)
-			easytier_sh_arg(fp, opt, item);
-	}
-}
-
+/* 生成一份"伸手可复制"的可执行命令快照, 只用于排错/手动执行。
+ * 实际配置文件由 /usr/bin/easytier-start 从 nvram(et_config1 / et_config2 /
+ * et_config2_enable) 生成到 /tmp/easytier/config1.toml 与 config2.toml,
+ * 本文件仅供查看 / 手动执行, 不参与实际启动。 */
 static int
 easytier_write_runner(void)
 {
 	FILE *fp;
-	const char *lv;
+	const char *cfg2;
 
 	if (mkdir("/tmp/easytier", 0755) != 0 && errno != EEXIST)
 		return -1;
@@ -2258,50 +2193,16 @@ easytier_write_runner(void)
 	if (!fp)
 		return -1;
 
-	fprintf(fp,
-		"#!/bin/sh\n"
-		"# 本文件由 Web 界面自动生成, 仅供查看 / 手动执行\n"
-		"# 实际启动由 /usr/bin/easytier-start 直接读 nvram, 不依赖本文件\n"
-		"# 虚拟网卡: lite 默认开 TUN, 仅关闭时显式传 --no-tun, 本文件不做探测\n\n"
-		"/usr/bin/easytier-core");
+	fputs("#!/bin/sh\n"
+	      "# 本文件由 Web 界面自动生成, 仅供查看 / 手动执行\n"
+	      "# 实际配置文件由 /usr/bin/easytier-start 从 nvram 生成到 /tmp/easytier/config*.toml\n"
+	      "# 实际启动由 /usr/bin/easytier-start 负责, 不依赖本文件\n\n"
+	      "/usr/bin/easytier-core -c /tmp/easytier/config1.toml", fp);
 
-	easytier_sh_arg(fp, "--network-name", nvram_safe_get("et_network_name"));
-	easytier_sh_arg(fp, "--network-secret", nvram_safe_get("et_network_secret"));
-	easytier_sh_arg(fp, "--ipv4", nvram_safe_get("et_ipv4"));
-	/* 出口节点: 填对方虚拟 IP, 流量经该节点出公网; 留空不传, 本机直连 */
-	easytier_sh_arg(fp, "--exit-node", nvram_safe_get("et_exit_node"));
-	/* DHCP 自动分配虚拟 IP: 与 easytier-start 保持同一套规则 —— 只在 IPv4 留空时下发 -d,
-	 * 填了静态 IP 就不传, 避免两种来源打架 */
-	if (nvram_get_int("et_dhcp") && !*(nvram_safe_get("et_ipv4")))
-		fputs(" -d", fp);
-	/* 虚拟网卡: lite 默认开 TUN, 不传任何 tun 参数;
-	 * 界面「关闭虚拟网卡」开关打开 (et_notun=1) 时才显式传 --no-tun 关掉 */
-	if (nvram_get_int("et_notun"))
-		fputs(" --no-tun", fp);
+	cfg2 = nvram_safe_get("et_config2");
+	if (nvram_get_int("et_config2_enable") && cfg2 && *cfg2)
+		fputs(" -c /tmp/easytier/config2.toml", fp);
 
-	/* KCP 代理: 开关打开 (et_kcp_proxy=1) 才输出 --enable-kcp-proxy, 默认不传 */
-	if (nvram_get_int("et_kcp_proxy"))
-		fputs(" --enable-kcp-proxy", fp);
-
-	/* 主机名: 留空不传 */
-	easytier_sh_arg(fp, "--hostname", nvram_safe_get("et_hostname"));
-
-	/* 监听: --no-listener 只出不进, 与 -l 互斥 —— 勾了就只输出 --no-listener;
-	 * 没勾且填了监听地址才逐个输出 -l, 全空则不传(由 lite 用缺省 tcp+udp 0.0.0.0:11010) */
-	if (nvram_get_int("et_no_listener"))
-		fputs(" --no-listener", fp);
-	else
-		easytier_sh_arg_list(fp, "-l", nvram_safe_get("et_listeners"));
-
-	/* 日志级别: 只认 lite 支持的五个值, 其它值不传(与 easytier-start 一致) */
-	lv = nvram_safe_get("et_log_level");
-	if (*lv && (!strcmp(lv, "trace") || !strcmp(lv, "debug") ||
-		    !strcmp(lv, "info") || !strcmp(lv, "warn") || !strcmp(lv, "error")))
-		easytier_sh_arg(fp, "--console-log-level", lv);
-
-	easytier_sh_arg_list(fp, "-p", nvram_safe_get("et_peers"));
-	easytier_sh_arg_list(fp, "-n", nvram_safe_get("et_subnets"));
-	easytier_sh_arg_list(fp, "--private-group", nvram_safe_get("et_private_groups"));
 	fputs(" &\n", fp);
 
 	fclose(fp);
@@ -2440,8 +2341,8 @@ easytier_action_hook(int eid, webs_t wp, int argc, char **argv)
 	   要停服务只能关掉 et_autostart, 重启设备后不再拉起 */
 	if (!f_exists(ET_BIN))
 		err = "固件里没有 /usr/bin/easytier-core (编译时没开 CONFIG_FIRMWARE_INCLUDE_EASYTIER)";
-	else if (!*(nvram_safe_get("et_network_name")))
-		err = "网络名为空: EasyTier 起不来, 没有重启";
+	else if (!*(nvram_safe_get("et_config1")))
+		err = "配置 et_config1 为空: EasyTier 起不来, 没有重启";
 	else if (easytier_write_runner() != 0)
 		err = "写 /tmp/easytier/run.sh 失败: /tmp 空间不足?";
 

@@ -11,24 +11,19 @@
 #   easytier-start autostart  仅当 nvram et_autostart=1 时启动 (开机钩子调用)
 #   easytier-start status     打印状态
 #
-# 参数全部从 nvram 读 (et_* 变量), 由 Web 界面「高级设置 -> 自定义设置 -> EasyTier」写入。
-# 这里刻意不 eval、不拼命令字符串: 全部走位置参数, 值里的单引号/中文/# 都不会出事。
+# 配置全部从 nvram 的 TOML 文本读, 由 Web 界面「高级设置 -> 自定义设置 -> EasyTier」写入:
+#   et_config1        第一份 TOML 配置文本 (必填) -> /tmp/easytier/config1.toml
+#   et_config2        第二份 TOML 配置文本 (可选) -> /tmp/easytier/config2.toml
+#   et_config2_enable = 1 且 et_config2 非空时启用第二份配置
 #
-# -p / -n / --private-group 都是"可重复参数", nvram 里是【空格分隔】的一串值:
-#   et_peers          = tcp://a:11010 tcp://b:11010
-#   et_subnets        = 192.168.2.0/24 192.168.3.0/24
-#   et_private_groups = 朋友网络#朋友密钥 公司#另一个密钥
-#
-#   !! 单个值内部不能含空格。脚本就是按空格拆词的, 值里有空格必然被拆成两个参数:
-#      写成 "公司 内网#密钥" 会被拆成 "--private-group 公司" 和 "--private-group 内网#密钥",
-#      前者密钥错, 后者成了另一组。这是"用空格当分隔符"的固有代价, 页面上已提示用户。
+# 本脚本不再拼接任何命令行参数 (无 --network-name / -p / -n / --no-tun 等),
+# 只把配置落盘后用两个 -c 启动 core:
+#   /usr/bin/easytier-core -c /tmp/easytier/config1.toml [-c /tmp/easytier/config2.toml]
+# 用 printf '%s\n' 写盘, 不做 eval, 保留 TOML 里的反斜杠/引号/换行原样。
 
 PATH=/sbin:/usr/sbin:/bin:/usr/bin
 export PATH
 
-# 关掉路径展开(glob)。下面 for v in $VAR 是"不带引号的展开", 会顺带做 glob,
-# 值里出现 * ? [ 就会被当通配符去匹配当前目录的文件名, 参数被悄悄改掉。
-# 本脚本任何地方都不需要 glob, 所以全局关闭最省事。
 set -f
 
 BIN=/usr/bin/easytier-core
@@ -36,6 +31,8 @@ FW=/usr/bin/easytier-firewall
 NVRAM=/usr/sbin/nvram
 LOG=/tmp/easytier.log
 RUNDIR=/tmp/easytier
+CFG1=$RUNDIR/config1.toml
+CFG2=$RUNDIR/config2.toml
 WATCH_PID=$RUNDIR/.logwatch.pid	# 日志守护 pid 文件
 LOG_MAX=1048576		# 上限 1MB, 超过即截断 (/tmp 是内存, 128MB 机器别留大日志)
 LOG_KEEP=300		# 截断后保留的最后行数
@@ -75,13 +72,6 @@ log_watcher() {
 	done
 }
 
-# 把一个"空格分隔的多值"清洗成规范形式:
-#   去掉 \r (Windows 换行残留) -> 制表符/换行统一成空格 -> 连续空格压成一个
-# 首尾空格不用管: 后面 for v in $X 靠 IFS 拆词, 前导/尾随空白天然被忽略。
-et_norm() {
-	printf '%s' "$1" | tr -d '\r' | tr '\t\n' '  ' | tr -s ' '
-}
-
 do_stop() {
 	# 先杀日志守护: 不管 core 死活都清干净, restart 时旧守护不残留
 	if [ -f "$WATCH_PID" ]; then
@@ -115,91 +105,31 @@ do_stop() {
 }
 
 do_start() {
-	NN=$(et_norm "$(get et_network_name)")
-	NS=$(et_norm "$(get et_network_secret)")
-	IP=$(et_norm "$(get et_ipv4)")
-
-	ET_PEERS=$(et_norm "$(get et_peers)")
-	ET_SUBNETS=$(et_norm "$(get et_subnets)")
-	ET_PGRPS=$(et_norm "$(get et_private_groups)")
-
-	# 以下四项: 主机名 / 监听地址 / 不监听 / 日志级别
-	HN=$(et_norm "$(get et_hostname)")
-	ET_LISTEN=$(et_norm "$(get et_listeners)")
-	LV=$(et_norm "$(get et_log_level)")
-	# 默认 error: core 自带默认 INFO, foreign network 的常规心跳每几秒一行,
-	# 11 天能滚出 24MB 撑爆 /tmp (2026-11-26 实测); error 只留真正的问题。
-	# 想看详细日志时在面板显式选 info/debug。
-	[ -z "$LV" ] && LV=error
-	NO_LISTEN=$(get et_no_listener)
-	KCP_PROXY=$(get et_kcp_proxy)
-	EXIT_NODE=$(et_norm "$(get et_exit_node)")
-
 	[ -x "$BIN" ] || { log "错误: 找不到 $BIN"; return 1; }
-	[ -n "$NN" ] || { log "错误: 网络名 et_network_name 为空, 拒绝启动"; return 2; }
 
-	set --
-	set -- "$@" --network-name "$NN"
-	[ -n "$NS" ] && set -- "$@" --network-secret "$NS"
-	# IPv4 可选: 留空就不传 --ipv4, EasyTier 不分配虚拟 IP, 仍可入网做中继/subnet proxy
-	[ -n "$IP" ] && set -- "$@" --ipv4 "$IP"
-	# DHCP 自动获取虚拟 IP (-d/--dhcp): 只在 IPv4 留空时生效, 由网络内开 DHCP 的节点分一个;
-	# 填了静态 IP 就不传, 避免两种来源打架
-	[ "$(get et_dhcp)" = "1" ] && [ -z "$IP" ] && set -- "$@" -d
-	# 出口节点 (--exit-node): 填对方节点的虚拟 IP, 本机流量经该节点出公网; 留空不传, 本机直连
-	[ -n "$EXIT_NODE" ] && set -- "$@" --exit-node "$EXIT_NODE"
-	# 虚拟网卡 (TUN): lite 默认开启, 不传任何 tun 参数;
-	# 界面「关闭虚拟网卡」开关打开 (et_notun=1) 时才传 --no-tun 显式关掉
-	if [ "$(get et_notun)" = "1" ]; then
-		set -- "$@" --no-tun
-		log "虚拟网卡: 已关闭 (--no-tun)"
-	fi
+	cfg1=$(get et_config1)
+	cfg2=$(get et_config2)
+	cfg2_en=$(get et_config2_enable)
 
-	# KCP 代理 (--enable-kcp-proxy): 用 KCP over UDP 承载流量, 弱网/高丢包时更稳,
-	# 代价是多耗 CPU; 开关打开 (et_kcp_proxy=1) 才传, 默认不传
-	[ "$KCP_PROXY" = "1" ] && set -- "$@" --enable-kcp-proxy
-
-	# 主机名 (--hostname): 纯透传, 留空不传
-	[ -n "$HN" ] && set -- "$@" --hostname "$HN"
-
-	# 监听 (-l, 可重复): 留空就完全不传, 交给 lite 的缺省 tcp+udp 0.0.0.0:11010
-	# --no-listener 是"只出不进", 与 -l 语义互斥: 勾了就只传 --no-listener, 不再传 -l
-	if [ "$NO_LISTEN" = "1" ]; then
-		set -- "$@" --no-listener
-		[ -n "$ET_LISTEN" ] && log "提示: 已勾选不监听(--no-listener), 监听地址 '$ET_LISTEN' 已忽略"
-	else
-		for v in $ET_LISTEN; do
-			[ -n "$v" ] && set -- "$@" -l "$v"
-		done
-	fi
-
-	# 日志级别 (--console-log-level): 只认下面五个值; lite 遇到未知参数会直接退出,
-	# 所以填了别的一律不传, 只记一行日志
-	case "$LV" in
-		trace|debug|info|warn|error)
-			set -- "$@" --console-log-level "$LV" ;;
-		"") ;;
-		*) log "提示: 日志级别 '$LV' 不在 trace/debug/info/warn/error 内, 已忽略" ;;
-	esac
-
-	# ---- 可重复参数: 一个值一个开关 ----
-	# $ET_xxx 故意【不加引号】: 加了引号整串只算一个 argv, 就不是"可重复"了。
-	# 拆出来的 $v 拼进 argv 时【必须加双引号】: 否则值里的 # 会被当成注释开头截断,
-	# 空格会被再拆一次, * 会被 glob (已用 set -f 兜住)。
-	for v in $ET_PEERS; do
-		[ -n "$v" ] && set -- "$@" -p "$v"
-	done
-
-	for v in $ET_SUBNETS; do
-		[ -n "$v" ] && set -- "$@" -n "$v"
-	done
-
-	for v in $ET_PGRPS; do
-		[ -n "$v" ] && set -- "$@" --private-group "$v"
-	done
+	[ -n "$cfg1" ] || { log "错误: 配置 et_config1 为空, 拒绝启动"; return 2; }
 
 	mkdir -p "$RUNDIR" || { log "错误: 无法创建 $RUNDIR"; return 1; }
 	cd "$RUNDIR" || return 1
+
+	# 用 printf 写盘: echo 会解释 TOML 里的 \n / \t 等反斜杠转义
+	printf '%s\n' "$cfg1" >"$CFG1" || { log "错误: 写 $CFG1 失败"; return 1; }
+
+	set --
+	set -- "$@" -c "$CFG1"
+	log "配置文件: $CFG1 (et_config1, $(wc -c <"$CFG1" 2>/dev/null) 字节)"
+
+	if [ "$cfg2_en" = "1" ] && [ -n "$cfg2" ]; then
+		printf '%s\n' "$cfg2" >"$CFG2" || { log "错误: 写 $CFG2 失败"; return 1; }
+		set -- "$@" -c "$CFG2"
+		log "配置文件: $CFG2 (et_config2, $(wc -c <"$CFG2" 2>/dev/null) 字节)"
+	else
+		rm -f "$CFG2"
+	fi
 
 	# 日志截断: 按行截, 避免留下半行
 	if [ -f "$LOG" ]; then
@@ -209,7 +139,6 @@ do_start() {
 		fi
 	fi
 
-	# 这行只为排错方便: $* 用空格连接, 值里本来就不该有空格, 所以不失真
 	log "启动: $BIN $*"
 	nohup "$BIN" "$@" </dev/null >>"$LOG" 2>&1 &
 
@@ -242,7 +171,7 @@ do_start() {
 		echo $! > "$WATCH_PID"
 	fi
 
-	# 防火墙: 端口从本次实际生效的 et_listeners 现读, 面板换了监听口, 重启一次就跟随
+	# 防火墙: 放行 EasyTier 协议端口与 tun 转发 (规则由 easytier-firewall 维护)
 	[ -x "$FW" ] && "$FW" apply
 
 	return 0
