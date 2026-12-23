@@ -253,7 +253,7 @@ function refresh_state(){
                                             <td>
                                                 <textarea name="et_config1" rows="14" wrap="off" class="span12" style="font-family:'Courier New', Courier, mono; font-size:12px;" placeholder="在此粘贴 TOML 配置，例如 [network_identity] 下的 network_name / network_secret ..."><% nvram_get_x("","et_config1"); %></textarea>
                                                 <div style="color: #999; margin-top: 4px;">
-                                                    保存至 nvram <code>et_config1</code>；重启服务时写入 <code>/tmp/easytier/config1.toml</code>，未启用第二份时以 <code>-c /tmp/easytier/config1.toml</code> 传给 core。
+                                                    保存至 nvram <code>et_config1</code>；重启服务时写入 <code>/tmp/easytier/config1.toml</code>，启用第二份时以第一个 <code>-c</code> 传给 core，与配置文件 2 并行运行（每份一个独立网络实例）；未启用第二份时单独以 <code>-c /tmp/easytier/config1.toml</code> 传给 core。
                                                     <br>
                                                     只保存配置，不重启服务；要让新配置生效，请点上方「重启服务」。
                                                 </div>
@@ -261,7 +261,7 @@ function refresh_state(){
                                         </tr>
 
                                         <tr>
-                                            <th>配置文件 2（可选，启用后覆盖配置文件 1）</th>
+                                            <th>配置文件 2：可选，启用后与配置文件 1 并行运行（第二个 -c）</th>
                                             <td>
                                                 <div class="main_itoggle">
                                                     <div id="et_config2_enable_on_of">
@@ -277,7 +277,7 @@ function refresh_state(){
                                                     <textarea name="et_config2" rows="12" wrap="off" class="span12" style="font-family:'Courier New', Courier, mono; font-size:12px;" placeholder="可选的第二份 TOML 配置；仅在上方启用且内容非空时生效"><% nvram_get_x("","et_config2"); %></textarea>
                                                 </div>
                                                 <div style="color: #999; margin-top: 4px;">
-                                                    保存至 nvram <code>et_config2</code>；启用且非空时写入 <code>/tmp/easytier/config2.toml</code>。当前 <code>easytier-lite 0.3.3</code> 的 <code>-c</code> 只认最后一个，启用后实际生效的是本框（配置文件 1 被忽略），所以本框须填一份完整配置。
+                                                    保存至 nvram <code>et_config2</code>；启用且非空时写入 <code>/tmp/easytier/config2.toml</code>，以第二个 <code>-c</code> 传给 core。每份配置创建一个独立网络实例并发运行，同一进程共用只读 RPC <code>127.0.0.1:15888</code>；本框须填一份完整配置。启用后每份都需自行填写 <code>listeners</code>、<code>ipv4</code>、<code>hostname</code>，监听端口错开，避免冲突。
                                                     <br>
                                                     只保存配置，不重启服务；要让新配置生效，请点上方「重启服务」。
                                                 </div>
@@ -322,30 +322,51 @@ function refresh_state(){
                                         <div style="margin-top: 4px; color: #777; font-size: 12px;">
                                             启动方式已改为 <code>easytier-core -c /tmp/easytier/config1.toml [-c /tmp/easytier/config2.toml]</code>，<b>不再拼命令行参数</b>。
                                             本页两个编辑框直接保存 TOML 文本到 nvram，由 <code>easytier-start</code> 落盘后传给 core。
-                                            <b>注意</b>：当前 <code>easytier-lite 0.3.3</code> 的 <code>-c</code> 只认最后一个（重复传时后者覆盖前者，不合并、不多实例），因此未启用第二份时配置文件 1 生效；启用且填写第二份时配置文件 2 生效，配置文件 1 被忽略。
+                                            <b>注意（easytier-lite 0.3.4 多配置并行）</b>：<code>-c</code> 支持 <code>-c a.toml -c b.toml</code>、<code>-c a.toml b.toml</code>、<code>-c a.toml,b.toml</code> 三种写法（本固件用第一种），每个文件创建一个独立网络实例并发运行，同一进程共用只读 RPC <code>127.0.0.1:15888</code>；未启用第二份时配置文件 1 单独生效，启用且填写第二份时两份并行生效。
+                                            <div style="margin-top: 4px;">
+                                                ① 单文件（或不带 <code>-c</code>）时行为不变；命令行参数覆盖同名文件字段（本固件纯配置文件启动，不传其它命令行参数）。<br>
+                                                ② 多份文件时，网络级参数（<code>--network-secret</code>、<code>--hostname</code>、<code>--ipv4</code>、<code>--peers</code>、<code>--listeners</code>、<code>--proxy-networks</code>、<code>--exit-nodes</code> 等）只作用于 <code>network_name</code> 与 <code>--network-name</code> 匹配的那一份（命令行参数如手动执行时）；节点级策略（各类角色开关、<code>--private-group</code>）对所有实例生效。<br>
+                                                ③ 多份文件时若手动执行给了网络级参数却没给 <code>--network-name</code>，或 <code>--network-name</code> 未匹配到任何文件，会直接报错，不会静默忽略（本固件不传命令行参数，不受影响）。<br>
+                                                ④ 默认 <code>tcp/udp 11010</code> 监听只在单网络模式自动补；多份文件时每份要自己写 <code>listeners</code>、<code>ipv4</code>、<code>hostname</code>，监听端口错开，避免抢同一端口。<br>
+                                                ⑤ 多实例会起多个 tun 网卡（tun0 / tun1 ...），防火墙自动放行，并按两份配置的 <code>listeners</code> 放行对应协议端口。
+                                            </div>
                                             下表把原命令行参数逐条对应到 TOML 字段；<b>布尔开关写 <code>true</code> / <code>false</code>（不加引号）</b>，字符串和数组元素都要加引号，<code>#</code> 开头为注释。
                                         </div>
                                         <table style="margin-top: 8px; font-size: 12px; border-collapse: collapse; width: 100%;">
                                             <tr style="background: #EFEFF3;">
                                                 <th style="text-align: left; padding: 3px 6px; border-bottom: 1px solid #DDD;">原参数</th>
                                                 <th style="text-align: left; padding: 3px 6px; border-bottom: 1px solid #DDD;">TOML 中的写法</th>
-                                                <th style="text-align: left; padding: 3px 6px; border-bottom: 1px solid #DDD;">类型与说明</th>
                                             </tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--network-name</code></td><td style="padding: 2px 6px;"><code>[network_identity]</code><br><code>network_name = "mynet"</code></td><td style="padding: 2px 6px;">字符串，<b>必填</b>，同一网络内各节点必须一致</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--network-secret</code></td><td style="padding: 2px 6px;"><code>[network_identity]</code><br><code>network_secret = "s3cret"</code></td><td style="padding: 2px 6px;">字符串，网络密钥，需与其它节点一致；省略即无密钥</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--ipv4</code></td><td style="padding: 2px 6px;">顶层 <code>ipv4 = "10.126.126.1/24"</code></td><td style="padding: 2px 6px;">字符串，静态虚拟地址（带掩码）；<b>与 <code>dhcp</code> 互斥</b>，同时出现以静态为准</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>-d</code> / <code>--dhcp</code></td><td style="padding: 2px 6px;">顶层 <code>dhcp = true</code></td><td style="padding: 2px 6px;">布尔开关，由网络内开了 DHCP 的节点自动分虚拟 IP；<b>与 <code>ipv4</code> 互斥</b></td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--no-tun</code></td><td style="padding: 2px 6px;"><code>[flags]</code><br><code>no_tun = true</code></td><td style="padding: 2px 6px;">布尔开关，<code>true</code>=不建虚拟网卡（纯中继/子网代理）；<code>false</code>=建 TUN，建议显式写出</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--exit-node</code></td><td style="padding: 2px 6px;">顶层 <code>exit_nodes = ["10.126.126.2"]</code></td><td style="padding: 2px 6px;">数组，可填多个虚拟 IPv4；本机流量经列表中的节点出公网。注意与 <code>[flags] enable_exit_node</code>（允许别人经本机出网）不同</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--enable-kcp-proxy</code></td><td style="padding: 2px 6px;"><code>[flags]</code><br><code>enable_kcp_proxy = true</code></td><td style="padding: 2px 6px;">布尔开关，KCP over UDP 承载流量，弱网/高丢包更稳，代价是多耗 CPU</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>-p</code> / <code>--peers</code></td><td style="padding: 2px 6px;"><code>[[peer]]</code><br><code>uri = "tcp://公网节点:11010"</code></td><td style="padding: 2px 6px;"><b>可重复项</b>：每写一个对等节点就加一段 <code>[[peer]]</code>，例如 <code>tcp://</code>、<code>udp://</code> 均可</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>-n</code> / <code>--proxy-networks</code></td><td style="padding: 2px 6px;"><code>[[proxy_network]]</code><br><code>cidr = "192.168.2.0/24"</code><br><code>mapped_cidr = "10.0.0.0/24"</code></td><td style="padding: 2px 6px;"><b>可重复项</b>：每段一个本地子网；映射写法用 <code>mapped_cidr</code>（掩码长度需与 <code>cidr</code> 一致），对应原 <code>192.168.2.0/24-&gt;10.0.0.0/24</code></td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--private-group</code></td><td style="padding: 2px 6px;"><code>[[private_group]]</code><br><code>network_name = "朋友网络"</code><br><code>network_secret = "朋友密钥"</code></td><td style="padding: 2px 6px;"><b>可重复项</b>，私有模式白名单；配合 <code>[flags] private_mode = true</code>。只按名字放行时省略 <code>network_secret</code>（对应原 <code>名字#</code>）</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--hostname</code></td><td style="padding: 2px 6px;">顶层 <code>hostname = "k2p-客厅"</code></td><td style="padding: 2px 6px;">字符串，节点显示名，最长 32 字符；留空/省略则用系统主机名</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>-l</code> / <code>--listeners</code></td><td style="padding: 2px 6px;">顶层 <code>listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]</code></td><td style="padding: 2px 6px;"><b>数组，可多值</b>；省略时缺省 <code>tcp+udp 0.0.0.0:11010</code>。<b>与 <code>listeners = []</code> 互斥</b></td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--no-listener</code></td><td style="padding: 2px 6px;">顶层 <code>listeners = []</code></td><td style="padding: 2px 6px;">数组写成空即不监听、只主动出连（纯客户端/只出不进）；TOML 里没有 <code>no_listener</code> 开关，不要和上面的监听地址同时写</td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--console-log-level</code></td><td style="padding: 2px 6px;"><b>不写入 config</b>（进程级设置）</td><td style="padding: 2px 6px;">日志系统在加载 <code>-c</code> 文件之前初始化，只认 <code>error</code> / <code>warn</code> / <code>info</code> / <code>debug</code> / <code>trace</code> / <code>off</code>；排错时可在 SSH 用环境变量 <code>ET_CONSOLE_LOG_LEVEL=debug</code> 启动，或用 <code>RUST_LOG</code></td></tr>
-                                            <tr><td style="padding: 2px 6px;"><code>--help</code> / <code>--version</code></td><td style="padding: 2px 6px;">—</td><td style="padding: 2px 6px;">在 SSH 里确认当前二进制版本与可用参数</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--network-name</code></td><td style="padding: 2px 6px;"><code>[network_identity]</code><br><code>network_name = "mynet"</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">字符串，<b>必填</b>，同一网络内各节点必须一致</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--network-secret</code></td><td style="padding: 2px 6px;"><code>[network_identity]</code><br><code>network_secret = "s3cret"</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">字符串，网络密钥，需与其它节点一致；省略即无密钥</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--ipv4</code></td><td style="padding: 2px 6px;">顶层 <code>ipv4 = "10.126.126.1/24"</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">字符串，静态虚拟地址（带掩码）；<b>与 <code>dhcp</code> 互斥</b>，同时出现以静态为准</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>-d</code> / <code>--dhcp</code></td><td style="padding: 2px 6px;">顶层 <code>dhcp = true</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">布尔开关，由网络内开了 DHCP 的节点自动分虚拟 IP；<b>与 <code>ipv4</code> 互斥</b></td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--no-tun</code></td><td style="padding: 2px 6px;"><code>[flags]</code><br><code>no_tun = true</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">布尔开关，<code>true</code>=不建虚拟网卡（纯中继/子网代理）；<code>false</code>=建 TUN，建议显式写出</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--exit-node</code></td><td style="padding: 2px 6px;">顶层 <code>exit_nodes = ["10.126.126.2"]</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">数组，可填多个虚拟 IPv4；本机流量经列表中的节点出公网。注意与 <code>[flags] enable_exit_node</code>（允许别人经本机出网）不同</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--enable-kcp-proxy</code></td><td style="padding: 2px 6px;"><code>[flags]</code><br><code>enable_kcp_proxy = true</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">布尔开关，KCP over UDP 承载流量，弱网/高丢包更稳，代价是多耗 CPU</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>-p</code> / <code>--peers</code></td><td style="padding: 2px 6px;"><code>[[peer]]</code><br><code>uri = "tcp://公网节点:11010"</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2"><b>可重复项</b>：每写一个对等节点就加一段 <code>[[peer]]</code>，例如 <code>tcp://</code>、<code>udp://</code> 均可</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>-n</code> / <code>--proxy-networks</code></td><td style="padding: 2px 6px;"><code>[[proxy_network]]</code><br><code>cidr = "192.168.2.0/24"</code><br><code>mapped_cidr = "10.0.0.0/24"</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2"><b>可重复项</b>：每段一个本地子网；映射写法用 <code>mapped_cidr</code>（掩码长度需与 <code>cidr</code> 一致），对应原 <code>192.168.2.0/24-&gt;10.0.0.0/24</code></td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--private-group</code></td><td style="padding: 2px 6px;"><code>[[private_group]]</code><br><code>network_name = "朋友网络"</code><br><code>network_secret = "朋友密钥"</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2"><b>可重复项</b>，私有模式白名单；配合 <code>[flags] private_mode = true</code>。只按名字放行时省略 <code>network_secret</code>（对应原 <code>名字#</code>）</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--hostname</code></td><td style="padding: 2px 6px;">顶层 <code>hostname = "k2p-客厅"</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">字符串，节点显示名，最长 32 字符；留空/省略则用系统主机名</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>-l</code> / <code>--listeners</code></td><td style="padding: 2px 6px;">顶层 <code>listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2"><b>数组，可多值</b>；省略时缺省 <code>tcp+udp 0.0.0.0:11010</code>。<b>与 <code>listeners = []</code> 互斥</b></td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--no-listener</code></td><td style="padding: 2px 6px;">顶层 <code>listeners = []</code></td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">数组写成空即不监听、只主动出连（纯客户端/只出不进）；TOML 里没有 <code>no_listener</code> 开关，不要和上面的监听地址同时写</td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--console-log-level</code></td><td style="padding: 2px 6px;"><b>不写入 config</b>（进程级设置）</td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">日志系统在加载 <code>-c</code> 文件之前初始化，只认 <code>error</code> / <code>warn</code> / <code>info</code> / <code>debug</code> / <code>trace</code> / <code>off</code>；排错时可在 SSH 用环境变量 <code>ET_CONSOLE_LOG_LEVEL=debug</code> 启动，或用 <code>RUST_LOG</code></td></tr>
+                                            <tr><td style="padding: 2px 6px;"><code>--help</code> / <code>--version</code></td><td style="padding: 2px 6px;">—</td></tr>
+                                            <tr><td style="padding: 2px 6px 8px 6px; color: #666; border-bottom: 1px solid #EEE;" colspan="2">在 SSH 里确认当前二进制版本与可用参数</td></tr>
                                         </table>
                                         <div style="margin-top: 6px; color: #777; font-size: 12px;">
                                             <b>关键互斥与约定</b>：
@@ -444,13 +465,13 @@ uri = "tcp://公网节点:11010"
 [flags]
 no_tun = false</pre>
 
-                                        <div style="margin-top: 8px;"><b>配置文件 2（启用后覆盖配置文件 1）用法示例</b></div>
+                                        <div style="margin-top: 8px;"><b>双配置并行示例</b></div>
 <pre style="margin: 6px 0 0 0; font-size: 12px; line-height: 1.5;"># 勾选「配置文件 2」前面的启用开关并填写内容后，启动命令变成：
 # easytier-core -c /tmp/easytier/config1.toml -c /tmp/easytier/config2.toml
-# 当前 easytier-lite 0.3.3 只认最后一个 -c，因此实际生效的是 config2，
-# config1 不会与之合并；配置文件 2 必须是一份完整配置（含 [network_identity] 等）。
+# easytier-lite 0.3.4 为每份配置创建一个独立网络实例并发运行，共用同一进程与只读 RPC 127.0.0.1:15888；
+# 两份各自是完整配置，listeners 端口要错开，避免抢同一端口。
 
-# --- 配置文件 1（主）：未启用第二份时生效 ---
+# --- 配置文件 1（主，第一个 -c）：独立网络实例 1，tun0 ---
 hostname = "k2p-router"
 ipv4 = "10.126.126.1/24"
 listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
@@ -466,17 +487,17 @@ uri = "tcp://公网节点:11010"
 no_tun = false
 private_mode = true
 
-# --- 配置文件 2（可选，需勾选启用）：启用后替代上面整份配置 ---
+# --- 配置文件 2（可选，需勾选启用，第二个 -c）：独立网络实例 2，tun1 ---
 hostname = "k2p-router-backup"
-ipv4 = "10.126.126.2/24"
-listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
+ipv4 = "10.126.127.1/24"
+listeners = ["tcp://0.0.0.0:11011", "udp://0.0.0.0:11011"]
 
 [network_identity]
-network_name = "mynet"
-network_secret = "change-me-secret"
+network_name = "mynet2"
+network_secret = "change-me-secret-2"
 
 [[peer]]
-uri = "tcp://备用节点:11010"
+uri = "tcp://备用节点:11011"
 
 [[proxy_network]]
 cidr = "192.168.3.0/24"
@@ -487,7 +508,8 @@ private_mode = true</pre>
                                         <div style="margin-top: 6px; color: #777;">
                                             实际启动命令快照每次「重启服务」后会生成在 <code>/tmp/easytier/run.sh</code>；
                                             两份 config 分别落盘为 <code>/tmp/easytier/config1.toml</code> 与 <code>/tmp/easytier/config2.toml</code>；
-                                            防火墙会自动读取这两份文件里的 <code>listeners</code> 放行对应协议端口。
+                                            启用双配置时每份各创建一个独立网络实例、各起一个 tun 网卡（tun0 / tun1 ...），防火墙自动放行；
+                                            防火墙会按这两份文件里的 <code>listeners</code> 放行对应协议端口。
                                             跑起来后可用 <code>tail -f /tmp/easytier.log</code> 查看启动命令与错误；TOML 语法写错时 core 会直接退出，日志里会打印解析失败位置。
                                         </div>
                                     </div>

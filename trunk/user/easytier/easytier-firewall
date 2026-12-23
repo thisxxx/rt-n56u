@@ -10,13 +10,18 @@
 #   所以规则由固件自带本脚本来维护, 防火墙重启后由 rc 自动重放。
 #
 # 设计要点: 规则全部放进自有链表, 与固件自带规则物理隔离
-#   EASYTIER_IN    挂到 INPUT     (协议端口 + 本机 tun 入站)
-#   EASYTIER_FWD   挂到 FORWARD   (tun0 与 lan/wan 双向放行)
+#   EASYTIER_IN    挂到 INPUT     (协议端口 + 本机所有 tun 入站)
+#   EASYTIER_FWD   挂到 FORWARD   (所有 tun 与 lan/wan 双向放行)
 #   nat POSTROUTING 的单条 MASQUERADE (出口伪装)
 #
 #   apply 每次都先 flush 自己的链再重建, 因此:
 #     * 幂等 —— 重复执行结果一致, WAN 重连后重放不会堆出重复规则
 #     * 零风险 —— 永远不会 flush 到固件自己的规则
+#
+# 多 tun 支持: easytier-lite 0.3.4 多 -c 多实例并发时会创建 tun0/tun1/...,
+# 因此 apply 时扫描 /sys/class/net/tun[0-9]* 下**实际处于 UP 状态**的虚拟网卡,
+# 逐个下发 INPUT -i 与 FORWARD -i/-o 规则; DOWN 的残留/未启用 tun 一律不放行,
+# 避免误放行多余网卡。若一个 UP 的 tun 都没有也不报错。
 #
 # 监听端口来源: 从 /tmp/easytier/config1.toml (及启用时的 config2.toml) 的顶层
 # listeners 解析协议与端口, 按协议精确放行; 若 /tmp 已清空 (如防火墙重启后),
@@ -37,7 +42,6 @@ NVRAM=${NVRAM:-/usr/sbin/nvram}
 CFG_DIR=${CFG_DIR:-/tmp/easytier}
 CHAIN_IN=EASYTIER_IN
 CHAIN_FWD=EASYTIER_FWD
-TUN=tun0
 DEF_PORT=11010
 
 log() {
@@ -210,14 +214,36 @@ parse_ports() {
 	fi
 }
 
-# tun 名字: 默认 tun0, 找不到就退而求其次扫一个 tun*
+# tun 名字列表: 只列出当前处于 UP 状态的 tun<数字> 网卡 (0.3.4 多实例会产生
+# tun0/tun1/..., 但 DOWN 的残留/未启用 tun 不应被防火墙放行), 每行一个,
+# 稳定排序; 没有 UP 的 tun 时输出空。忽略 tunl0 / tun0a 等非数字结尾的接口。
+# UP 判定读 /sys/class/net/$name/flags 的 IFF_UP (0x1) 位: tun 的 operstate
+# 通常是 unknown, 不能用来判断 UP; flags 读不到或格式异常时保守跳过, 不放行。
+# 注意脚本开头 set -f 关闭了通配符展开, 所以在子 shell 里先 set +f 再扫目录。
 detect_tun() {
-	[ -e "/sys/class/net/$TUN" ] && return 0
-	for d in /sys/class/net/tun*; do
-		[ -e "$d" ] || continue
-		TUN=${d##*/}
-		return 0
-	done
+	local d name flags hex
+	(
+		set +f
+		for d in /sys/class/net/tun[0-9]*; do
+			[ -e "$d" ] || continue
+			name=${d##*/}
+			case "$name" in
+				tun*[!0-9]) continue ;;
+			esac
+			[ -r "$d/flags" ] || continue
+			read -r flags 2>/dev/null < "$d/flags" || continue
+			case "$flags" in
+				0[xX][0-9a-fA-F]*) ;;
+				*) continue ;;
+			esac
+			hex=${flags#??}
+			case "$hex" in
+				*[!0-9a-fA-F]*) continue ;;
+			esac
+			[ $(( 0x$hex & 1 )) -eq 1 ] || continue
+			echo "$name"
+		done
+	) | LC_ALL=C sort -u
 	return 0
 }
 
@@ -249,10 +275,10 @@ clear_rules() {
 }
 
 apply_rules() {
-	local ports wan item proto port list=""
+	local ports wan item proto port list="" tun tuns="" tun_list=""
 	ports=$(parse_ports)
 	wan=$(detect_wan)
-	detect_tun
+	tuns=$(detect_tun)
 
 	# 每次重建, 保证幂等
 	clear_rules
@@ -273,18 +299,21 @@ apply_rules() {
 		log "无放行端口"
 	fi
 
-	# --- 虚拟网卡进出本机 ---
-	iptables -A "$CHAIN_IN" -i "$TUN" -j ACCEPT
-
-	# --- 四向转发: tun<->lan / tun<->wan 一并覆盖 ---
-	iptables -A "$CHAIN_FWD" -i "$TUN" -j ACCEPT
-	iptables -A "$CHAIN_FWD" -o "$TUN" -j ACCEPT
+	# --- 逐个 tun 放行进出本机与四向转发: tun<->lan / tun<->wan 一并覆盖 ---
+	# 一个 tun 都没有时不报错, 允许纯客户端 listeners=[] 且无 tun 的场景
+	for tun in $tuns; do
+		[ -n "$tun" ] || continue
+		iptables -A "$CHAIN_IN"  -i "$tun" -j ACCEPT
+		iptables -A "$CHAIN_FWD" -i "$tun" -j ACCEPT
+		iptables -A "$CHAIN_FWD" -o "$tun" -j ACCEPT
+		tun_list="${tun_list:+$tun_list,}$tun"
+	done
 
 	# --- 出口伪装: 虚拟网段从这里出公网需要 SNAT ---
 	iptables -t nat -C POSTROUTING -o "$wan" -j MASQUERADE 2>/dev/null || \
 		iptables -t nat -A POSTROUTING -o "$wan" -j MASQUERADE
 
-	log "规则已下发: tun=$TUN wan=$wan 端口=[$list]"
+	log "规则已下发: tun=[$tun_list] wan=$wan 端口=[$list]"
 	return 0
 }
 
