@@ -63,7 +63,8 @@ parse_toml_text() {
 	}
 	function unquote(s) {
 		s = trim(s)
-		gsub(/[\[\]]/, "", s)
+		gsub(/\[/, "", s)
+		gsub(/\]/, "", s)
 		sub(/^"/, "", s); sub(/"$/, "", s)
 		sub(/^'"'"'/, "", s); sub(/'"'"'$/, "", s)
 		return trim(s)
@@ -85,7 +86,8 @@ parse_toml_text() {
 		print proto "/" port
 	}
 	function emit_entries(s,  n, parts, i) {
-		gsub(/[\[\]]/, "", s)
+		gsub(/\[/, "", s)
+		gsub(/\]/, "", s)
 		n = split(s, parts, /,/)
 		for (i = 1; i <= n; i++) emit_uri(parts[i])
 	}
