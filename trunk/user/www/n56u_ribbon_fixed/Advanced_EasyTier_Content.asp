@@ -253,7 +253,7 @@ function refresh_state(){
                                             <td>
                                                 <textarea name="et_config1" rows="14" wrap="off" class="span12" style="font-family:'Courier New', Courier, mono; font-size:12px;" placeholder="在此粘贴 TOML 配置，例如 [network_identity] 下的 network_name / network_secret ..."><% nvram_get_x("","et_config1"); %></textarea>
                                                 <div style="color: #999; margin-top: 4px;">
-                                                    保存至 nvram <code>et_config1</code>；重启服务时写入 <code>/tmp/easytier/config1.toml</code>，并以第一个 <code>-c</code> 传给 core。
+                                                    保存至 nvram <code>et_config1</code>；重启服务时写入 <code>/tmp/easytier/config1.toml</code>，未启用第二份时以 <code>-c /tmp/easytier/config1.toml</code> 传给 core。
                                                     <br>
                                                     只保存配置，不重启服务；要让新配置生效，请点上方「重启服务」。
                                                 </div>
@@ -261,7 +261,7 @@ function refresh_state(){
                                         </tr>
 
                                         <tr>
-                                            <th>配置文件 2（可选，启用后追加第二个 -c）</th>
+                                            <th>配置文件 2（可选，启用后覆盖配置文件 1）</th>
                                             <td>
                                                 <div class="main_itoggle">
                                                     <div id="et_config2_enable_on_of">
@@ -277,7 +277,7 @@ function refresh_state(){
                                                     <textarea name="et_config2" rows="12" wrap="off" class="span12" style="font-family:'Courier New', Courier, mono; font-size:12px;" placeholder="可选的第二份 TOML 配置；仅在上方启用且内容非空时生效"><% nvram_get_x("","et_config2"); %></textarea>
                                                 </div>
                                                 <div style="color: #999; margin-top: 4px;">
-                                                    保存至 nvram <code>et_config2</code>；启用且非空时写入 <code>/tmp/easytier/config2.toml</code>，追加第二个 <code>-c</code>。
+                                                    保存至 nvram <code>et_config2</code>；启用且非空时写入 <code>/tmp/easytier/config2.toml</code>。当前 <code>easytier-lite 0.3.3</code> 的 <code>-c</code> 只认最后一个，启用后实际生效的是本框（配置文件 1 被忽略），所以本框须填一份完整配置。
                                                     <br>
                                                     只保存配置，不重启服务；要让新配置生效，请点上方「重启服务」。
                                                 </div>
@@ -322,6 +322,7 @@ function refresh_state(){
                                         <div style="margin-top: 4px; color: #777; font-size: 12px;">
                                             启动方式已改为 <code>easytier-core -c /tmp/easytier/config1.toml [-c /tmp/easytier/config2.toml]</code>，<b>不再拼命令行参数</b>。
                                             本页两个编辑框直接保存 TOML 文本到 nvram，由 <code>easytier-start</code> 落盘后传给 core。
+                                            <b>注意</b>：当前 <code>easytier-lite 0.3.3</code> 的 <code>-c</code> 只认最后一个（重复传时后者覆盖前者，不合并、不多实例），因此未启用第二份时配置文件 1 生效；启用且填写第二份时配置文件 2 生效，配置文件 1 被忽略。
                                             下表把原命令行参数逐条对应到 TOML 字段；<b>布尔开关写 <code>true</code> / <code>false</code>（不加引号）</b>，字符串和数组元素都要加引号，<code>#</code> 开头为注释。
                                         </div>
                                         <table style="margin-top: 8px; font-size: 12px; border-collapse: collapse; width: 100%;">
@@ -443,11 +444,13 @@ uri = "tcp://公网节点:11010"
 [flags]
 no_tun = false</pre>
 
-                                        <div style="margin-top: 8px;"><b>双配置（两个 -c）用法示例</b></div>
-<pre style="margin: 6px 0 0 0; font-size: 12px; line-height: 1.5;"># 勾选「配置文件 2」前面的启用开关后，启动命令变成：
+                                        <div style="margin-top: 8px;"><b>配置文件 2（启用后覆盖配置文件 1）用法示例</b></div>
+<pre style="margin: 6px 0 0 0; font-size: 12px; line-height: 1.5;"># 勾选「配置文件 2」前面的启用开关并填写内容后，启动命令变成：
 # easytier-core -c /tmp/easytier/config1.toml -c /tmp/easytier/config2.toml
+# 当前 easytier-lite 0.3.3 只认最后一个 -c，因此实际生效的是 config2，
+# config1 不会与之合并；配置文件 2 必须是一份完整配置（含 [network_identity] 等）。
 
-# --- 配置文件 1（主）：基础网络身份 + 监听 + 常用 flags ---
+# --- 配置文件 1（主）：未启用第二份时生效 ---
 hostname = "k2p-router"
 ipv4 = "10.126.126.1/24"
 listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
@@ -463,7 +466,11 @@ uri = "tcp://公网节点:11010"
 no_tun = false
 private_mode = true
 
-# --- 配置文件 2（可选，需勾选启用）：额外的对等节点与子网 ---
+# --- 配置文件 2（可选，需勾选启用）：启用后替代上面整份配置 ---
+hostname = "k2p-router-backup"
+ipv4 = "10.126.126.2/24"
+listeners = ["tcp://0.0.0.0:11010", "udp://0.0.0.0:11010"]
+
 [network_identity]
 network_name = "mynet"
 network_secret = "change-me-secret"
@@ -474,12 +481,13 @@ uri = "tcp://备用节点:11010"
 [[proxy_network]]
 cidr = "192.168.3.0/24"
 
-# 说明：若当前 -c 版 core 按上游「多实例」语义分别启动两份配置，
-# 每份 -c 都要带完整的 [network_identity]（如上）；若该版 core 会把多份
-# 配置合并为同一实例，则 config2 里只需写额外的 [[peer]] / [[proxy_network]]。</pre>
+[flags]
+no_tun = false
+private_mode = true</pre>
                                         <div style="margin-top: 6px; color: #777;">
                                             实际启动命令快照每次「重启服务」后会生成在 <code>/tmp/easytier/run.sh</code>；
-                                            两份 config 分别落盘为 <code>/tmp/easytier/config1.toml</code> 与 <code>/tmp/easytier/config2.toml</code>。
+                                            两份 config 分别落盘为 <code>/tmp/easytier/config1.toml</code> 与 <code>/tmp/easytier/config2.toml</code>；
+                                            防火墙会自动读取这两份文件里的 <code>listeners</code> 放行对应协议端口。
                                             跑起来后可用 <code>tail -f /tmp/easytier.log</code> 查看启动命令与错误；TOML 语法写错时 core 会直接退出，日志里会打印解析失败位置。
                                         </div>
                                     </div>
