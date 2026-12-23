@@ -2206,7 +2206,7 @@ easytier_write_runner(void)
 
 	/* 日志等级: 与 easytier-start 同口径, 只认 lite 支持的 6 个值, 非法/空回落 error */
 	lv = nvram_safe_get("et_log_level");
-	if (!lv || (*lv && strcmp(lv, "error") && strcmp(lv, "warn") &&
+	if (!lv || (strcmp(lv, "error") && strcmp(lv, "warn") &&
 	    strcmp(lv, "info") && strcmp(lv, "debug") &&
 	    strcmp(lv, "trace") && strcmp(lv, "off")))
 		lv = "error";
